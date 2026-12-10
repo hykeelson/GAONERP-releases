@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {desktopAppUserModelId,createDesktopNotifications,openDesktopNotificationSystemSettings,prepareWindowsNotificationShortcut,createNativeNotifier,createNotificationPreferenceStore,installDesktopNotificationIPC} from './desktop-notifications.mjs';
 import {startDesktopUpdater} from './desktop-updater.mjs';
-import {clientWebPreferences,clientURLAction,trustedClientStatus,trustedClientDownload,cloudRendererNetworkAllowed,clientDeviceReviewURL,clientPermissionAllowed,clientExternalProtocol} from './desktop-client-policy.mjs';
+import {workspaceBrowserURL,clientWebPreferences,clientURLAction,trustedClientStatus,trustedClientDownload,cloudRendererNetworkAllowed,clientDeviceReviewURL,clientPermissionAllowed,clientExternalProtocol} from './desktop-client-policy.mjs';
 
 app.setName('GAON ERP');
 async function guideCardMonth(win,month){
@@ -135,6 +135,12 @@ function createWindow(){
 function setupSender(event){if(event.sender!==window?.webContents||event.senderFrame?.url!==setupURL)throw Error('허용되지 않은 화면입니다.');}
 function configureIPC(){
  const cloudSender=event=>{let url;try{url=new URL(event.senderFrame?.url);}catch{}if(event.sender!==window?.webContents||event.senderFrame!==window.webContents.mainFrame||serverOrigin!==desktopCloudOrigin||url?.origin!==desktopCloudOrigin||url.pathname!=='/erp/home.html')throw Error('허용되지 않은 업무 화면입니다.');};
+ ipcMain.handle('gaon-client:workspace-browser',async event=>{
+  cloudSender(event);
+  const target=workspaceBrowserURL(event.senderFrame.url,desktopCloudOrigin);
+  await shell.openExternal(target);return {opened:true};
+ });
+
  ipcMain.handle('gaon-client:info',event=>{cloudSender(event);return {clientVersion:app.getVersion(),platform:process.platform};});
  ipcMain.handle('gaon-client:hometax',async(event,{registration,month,attempt})=>{
   cloudSender(event);

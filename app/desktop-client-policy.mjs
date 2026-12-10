@@ -69,3 +69,13 @@ export function clientPermissionAllowed(permission,requestingOrigin,serverOrigin
 export function clientExternalProtocol(raw){
  try{const url=new URL(raw);if(url.protocol==='tel:'||url.protocol==='sms:')return /^\+?[0-9-]{3,20}$/.test(decodeURIComponent(url.pathname));if(url.protocol==='mailto:')return /^[^\s@,;]+@[^\s@,;]+$/.test(decodeURIComponent(url.pathname));return false;}catch{return false;}
 }
+
+
+// Hand off only the current schedule or employee page; renderer-supplied URLs and tokens never cross.
+export function workspaceBrowserURL(frameURL,origin){
+ const url=new URL(frameURL);
+ if(url.origin!==origin||url.pathname!=='/erp/home.html')throw Error('가온 회사 연결 화면을 확인해 주세요.');
+ const route=url.hash.split('?')[0],uuid='[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+ if(!new RegExp('^#(?:erp/(?:schedule(?:/'+uuid+')?|employees/'+uuid+')|area/documents/document/'+uuid+')$','i').test(route))throw Error('일정 또는 직원 상세에서 다시 열어 주세요.');
+ return origin+'/erp/home.html'+route;
+}

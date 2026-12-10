@@ -10,11 +10,12 @@ export const desktopNotificationKinds=Object.freeze({
  'work-dispatch':Object.freeze({title:'GAON ERP 출동 알림',body:'곧 출동 시간입니다. 눌러서 작업 내용을 확인해 주세요.',silent:false,timeoutType:'never',urgency:'critical'}),
  'payment-return':Object.freeze({title:'GAON ERP 보증금 반환 요청',body:'퇴실 정산이 끝나 보증금 반환 요청이 들어왔습니다. 눌러서 확인해 주세요.',silent:false,timeoutType:'never'}),
  // 2026-11-04 새 민원·작업 접수(SQL 110). 건물·제목은 넣지 않는다(화면 잠금에서도 보이므로). 누르면 그 작업 화면.
- 'work-intake':Object.freeze({title:'GAON ERP 새 민원·작업',body:'새 민원·작업이 접수됐습니다. 눌러서 내용을 확인해 주세요.',silent:false})
+ 'work-intake':Object.freeze({title:'GAON ERP 새 민원·작업',body:'새 민원·작업이 접수됐습니다. 눌러서 내용을 확인해 주세요.',silent:false}),
+ 'work-progress':Object.freeze({title:'GAON ERP 민원 진행',body:'민원 처리 상태가 바뀌었습니다. 눌러서 확인해 주세요.',silent:false})
 });
 const itemKind=item=>item?.kind===undefined?'talk':item.kind;
 // 앱이 받는 알림 종류와 각 종류가 꼭 가져야 할 id.
-const itemValid=item=>{if(!idPattern.test(item?.messageId))return false;const kind=itemKind(item);return kind==='talk'?idPattern.test(item.roomId):kind==='work-deadline'||kind==='work-dispatch'||kind==='work-intake'?idPattern.test(item.workId):kind==='payment-return'?idPattern.test(item.paymentId):false;};
+const itemValid=item=>{if(!idPattern.test(item?.messageId))return false;const kind=itemKind(item);return kind==='talk'?idPattern.test(item.roomId):kind==='work-deadline'||kind==='work-dispatch'||kind==='work-intake'||kind==='work-progress'?idPattern.test(item.workId):kind==='payment-return'?idPattern.test(item.paymentId):false;};
 // 누르면 열 화면. 업무톡 · 작업 · 지급 요청.
 export function desktopNotificationRoute(item){const kind=itemKind(item);return kind==='talk'?'#erp/talk/'+item.roomId+'/'+item.messageId:kind==='payment-return'?'#erp/payment-requests/'+item.paymentId:'#erp/work-orders/'+item.workId;}
 // 윈도우 앱 ID(AUMID). 설치본 appId(docs/windows-release.package.json build.appId)와 같아야 윈도우 알림 센터에 뜬다. 코드 서명과는 별개.
@@ -74,7 +75,7 @@ export function createDesktopNotifications({fetcher,getOrigin,isInternal,createN
   const kind=itemKind(item);
   try{
    let ok=false;
-   if(kind==='work-dispatch'||kind==='payment-return'||kind==='work-intake'){const result=await request('/api/gaon/push/inbox?open='+item.messageId,epoch);ok=!!result&&result.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&result.kind===kind&&(kind==='payment-return'?result.paymentId===item.paymentId:result.workId===item.workId);}
+   if(['work-dispatch','payment-return','work-intake','work-progress'].includes(kind)){const result=await request('/api/gaon/push/inbox?open='+item.messageId,epoch);ok=!!result&&result.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&result.kind===kind&&(kind==='payment-return'?result.paymentId===item.paymentId:result.workId===item.workId);}
    else{const result=await request('/api/gaon/push?messageId='+item.messageId,epoch);ok=!!result&&result.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&(kind==='work-deadline'?result.workId===item.workId:result.roomId===item.roomId);}
    if(!ok||epoch!==generation||scope!==expectedScope)return;
    const url=origin()+'/erp/home.html'+desktopNotificationRoute(item);if(!isInternal(url))return;await onOpen(url);closeNotice(kind);
