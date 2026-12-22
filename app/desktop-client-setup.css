@@ -125,3 +125,16 @@ html body #gaon-login.is-motion .gaon-login-brand{justify-content:flex-start!imp
 #gaon-login .gaon-login-link{border:0;background:transparent;padding:6px 8px;border-radius:8px;color:var(--jk-text-muted,#5f6b7a);font:inherit;font-size:13px;cursor:pointer}
 #gaon-login .gaon-login-link:hover{text-decoration:underline}
 #gaon-login :is(button,a):focus-visible{outline:2px solid #3182f6;outline-offset:2px}
+/* 휴대전화 로그인 버튼. 웹 로그인 화면과 같은 흰 버튼 모양 */
+html body #gaon-login.is-motion .gaon-login-phone-choice{background:#fff!important;color:#191f28!important;border:1px solid #d1d6db!important}
+html body #gaon-login.is-motion .gaon-login-phone-choice:hover{background:#f2f4f6!important}
+html body #gaon-login.is-motion .gaon-login-phone-choice svg{box-sizing:border-box;padding:0;background:transparent!important;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* 낮은 창(최소 600px)에서도 로그인 버튼 두 개와 안내가 잘리지 않게 간격을 줄인다 */
+@media(max-height:760px){
+ html body #gaon-login.is-motion .gaon-login-frame{padding-top:16px!important;padding-bottom:16px!important}
+ html body #gaon-login.is-motion .gaon-login-card{padding:24px 32px 16px}
+ html body #gaon-login.is-motion .gaon-login-card h1{font-size:26px;margin:8px 0}
+ #gaon-login .gaon-login-action{margin-top:16px;gap:8px}
+ #gaon-login .gaon-login-help{margin-top:16px;padding-top:16px}
+ #gaon-login .gaon-login-links{margin-top:4px}
+}

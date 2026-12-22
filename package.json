@@ -1,6 +1,6 @@
 {
   "name": "gaon-erp-windows",
-  "version": "0.3.21",
+  "version": "0.3.22",
   "description": "GAON ERP Windows client",
   "productName": "GAON ERP",
   "author": "GAON ERP",
@@ -55,7 +55,13 @@
       "app/desktop-fonts/Pretendard-Medium.otf",
       "app/desktop-fonts/Pretendard-Regular.otf",
       "app/desktop-gaon-symbol.svg",
-      "app/desktop-login-motion.mjs"
+      "app/desktop-login-motion.mjs",
+      "app/desktop-phone-login.mjs",
+      "app/desktop-phone-login.html",
+      "app/desktop-phone-login.css",
+      "app/desktop-phone-login-page.mjs",
+      "app/desktop-phone-preload.cjs",
+      "app/js/gaon-firebase-phone-login.mjs"
     ],
     "extraResources": [
       {

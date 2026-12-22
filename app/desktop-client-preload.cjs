@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('gaonDesktop',Object.freeze({
  state:()=>ipcRenderer.invoke('gaon-client:state'),
  reconnect:()=>ipcRenderer.invoke('gaon-client:reconnect'),
  login:()=>ipcRenderer.invoke('gaon-client:login'),
+ phoneLogin:()=>ipcRenderer.invoke('gaon-client:phone-login'),
  openApp:()=>ipcRenderer.invoke('gaon-client:open-app'),
  openWorkspaceBrowser:()=>ipcRenderer.invoke('gaon-client:workspace-browser'),
  openManual:()=>ipcRenderer.invoke('gaon-client:manual')

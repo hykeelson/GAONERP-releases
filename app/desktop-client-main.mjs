@@ -6,6 +6,7 @@ import {readFile,access,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {desktopAppUserModelId,createDesktopNotifications,openDesktopNotificationSystemSettings,prepareWindowsNotificationShortcut,createNativeNotifier,createNotificationPreferenceStore,installDesktopNotificationIPC} from './desktop-notifications.mjs';
+import {openPhoneLogin} from './desktop-phone-login.mjs';
 import {startDesktopUpdater} from './desktop-updater.mjs';
 import {workspaceBrowserURL,clientWebPreferences,clientURLAction,trustedClientStatus,trustedClientDownload,cloudRendererNetworkAllowed,clientDeviceReviewURL,clientPermissionAllowed,clientExternalProtocol} from './desktop-client-policy.mjs';
 
@@ -98,7 +99,7 @@ async function showTaxDailySettings(){
  const last=state.last;
  const detail=state.enabled?[
    state.paused?'확인 필요 · '+state.paused:state.retryAt?'일시 지연 · 자동으로 다시 시도합니다.':'이 PC에서 매일 지난달과 이번 달 사업용 카드를 확인합니다.',
-   ...(state.months.length?state.months.map(m=>m.unavailable?m.month+' · 홈택스 조회 월 미제공':m.retryAt?m.month+' · 조회 재시도 예정':m.month+' · '+m.day+' 확인 · 신규 '+m.added+'건, 중복 '+m.duplicate+'건'):[last?last.day+' 수집 · '+last.month+' 신규 '+last.added+'건, 중복 '+last.duplicate+'건':'아직 완료된 자동 수집이 없습니다.'])
+   ...(state.months.length?state.months.map(m=>m.unavailable?m.month+' · 홈택스 조회 월 미제공':m.retryAt?m.month+' · 조회 재시도 예정':(m.month&&m.day?m.month+' · '+m.day+' 확인 · 신규 '+(m.added||0)+'건, 중복 '+(m.duplicate||0)+'건':(m.month?m.month+' · ':'')+'아직 확인 기록이 없어요')/* 2026-12-10 전수검사 */):[last?last.day+' 수집 · '+last.month+' 신규 '+last.added+'건, 중복 '+last.duplicate+'건':'아직 완료된 자동 수집이 없습니다.'])
  ].join('\n'):'가온이 실행 중이면 지난달과 이번 달 사업용 카드 내역을 매일 확인합니다. 처음 한 번 홈택스에서 회사 사업장을 확인하세요.';
  const buttons=state.enabled?['닫기','자동 수집 끄기',...(state.paused?['다시 연결']:[])]:['닫기','카드 연결'];
  const choice=await dialog.showMessageBox(window,{type:'info',message:'홈택스 카드 자동 수집 '+(state.enabled?'켜짐':'꺼짐'),detail,buttons,defaultId:0,cancelId:0});
@@ -157,10 +158,11 @@ function configureIPC(){
   return {actor,...collected};
  });
  ipcMain.handle('gaon-cloud:request',async(event,input)=>{cloudSender(event);try{if(input?.path==='/api/gaon/auth/logout'){taxDaily?.clear();await taxProfiles.clear();}const response=await cloud.request(input);if(input?.path==='/api/gaon/auth/logout'&&response.ok){notifications?.reset();await ses().clearStorageData({origin:desktopCloudOrigin});}return await desktopCloudReply(response);}catch(error){return desktopCloudReply(Response.json({error:error.status?error.message:'업무 연결을 확인하지 못했습니다.'},{status:[400,401,403,405,413].includes(error.status)?error.status:503}));}});
- ipcMain.handle('gaon-cloud:login',async(event,returnTo)=>{cloudSender(event);cloudReturn=safeCloudDesktopReturn(returnTo);await beginLogin();return {signedIn:true};});
+ ipcMain.handle('gaon-cloud:login',async(event,returnTo)=>{cloudSender(event);cloudReturn=safeCloudDesktopReturn(returnTo);if(await lastLoginWasPhone()){signedIn=false;notifications?.reset();await showSetup('로그인이 풀렸습니다. 휴대전화 번호로 다시 로그인해 주세요.');return {signedIn:false};}await beginLogin();return {signedIn:true};});
  ipcMain.handle('gaon-client:state',event=>{setupSender(event);return {serverOrigin,connected,signedIn,message:statusMessage||(connected?(signedIn?'직원 로그인이 확인됐습니다.':'등록된 직원 계정으로 로그인해 주세요.'):'회사 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.')};});
  ipcMain.handle('gaon-client:reconnect',async event=>{setupSender(event);return updateConnection(async()=>{await verifyServer();signedIn=await sessionVerified(serverOrigin);statusMessage=signedIn?'직원 로그인이 확인됐습니다.':'등록된 직원 계정으로 로그인해 주세요.';return {serverOrigin,connected,signedIn,message:statusMessage};});});
  ipcMain.handle('gaon-client:login',async event=>{setupSender(event);await beginLogin();return {message:'직원 로그인이 완료됐습니다.'};});
+ ipcMain.handle('gaon-client:phone-login',async event=>{setupSender(event);await beginLogin('phone');return {message:'직원 로그인이 완료됐습니다.'};});
  ipcMain.handle('gaon-client:open-app',async event=>{setupSender(event);if(loginBusy||connectionBusy)throw Error('로그인 또는 연결 설정을 처리 중입니다.');if(!await verifySession())throw Error('직원 로그인이 필요합니다.');await openERP();return {opened:true};});
  ipcMain.handle('gaon-client:manual',async event=>{setupSender(event);await openManual();return {opened:true};});
 }
@@ -178,7 +180,7 @@ function configureSession(){
  current.on('will-download',(event,item,contents)=>{if(!contents||!trustedClientDownload(item.getURL(),serverOrigin)){event.preventDefault();return;}item.setSaveDialogOptions({title:'GAON ERP · 파일 저장',defaultPath:path.join(app.getPath('downloads'),path.basename(item.getFilename()))});});
 }
 function configureNotifications(){
- notifications=createDesktopNotifications({fetcher:async(input,options={})=>serverOrigin===desktopCloudOrigin?cloud.request({path:new URL(input).pathname+new URL(input).search,method:options.method||'GET',headers:options.headers,body:options.body}):ses().fetch(input,options),getOrigin:()=>serverOrigin,isInternal:url=>clientURLAction(url,serverOrigin)==='internal',supported:()=>Notification.isSupported(),prepare:()=>prepareWindowsNotificationShortcut({app,shell}),createNotification:createNativeNotifier(Notification),preferences:createNotificationPreferenceStore(path.join(app.getPath('userData'),'notifications.json')),onTestOpen:async()=>focus(),onShown:()=>{if(window&&!window.isDestroyed()&&!window.isFocused())window.flashFrame(true);},openSettings:()=>openDesktopNotificationSystemSettings({shell}),onUnauthorized:()=>{signedIn=false;locationGranted=false;},onOpen:async url=>{if(!window||window.isDestroyed()||!signedIn||clientURLAction(url,serverOrigin)!=='internal')return;await window.loadURL(url);focus();}});
+ notifications=createDesktopNotifications({fetcher:async(input,options={})=>serverOrigin===desktopCloudOrigin?cloud.request({path:new URL(input).pathname+new URL(input).search,method:options.method||'GET',headers:options.headers,body:options.body,signal:options.signal}):ses().fetch(input,options),getOrigin:()=>serverOrigin,isInternal:url=>clientURLAction(url,serverOrigin)==='internal',supported:()=>Notification.isSupported(),prepare:()=>prepareWindowsNotificationShortcut({app,shell}),createNotification:createNativeNotifier(Notification),preferences:createNotificationPreferenceStore(path.join(app.getPath('userData'),'notifications.json')),onTestOpen:async()=>focus(),onShown:()=>{if(window&&!window.isDestroyed()&&!window.isFocused())window.flashFrame(true);},openSettings:()=>openDesktopNotificationSystemSettings({shell}),onUnauthorized:()=>{signedIn=false;locationGranted=false;},onOpen:async url=>{if(!window||window.isDestroyed()||!signedIn||clientURLAction(url,serverOrigin)!=='internal')return;await window.loadURL(url);focus();}});
  installDesktopNotificationIPC(ipcMain,{controller:notifications,getWindow:()=>window,isInternal:url=>clientURLAction(url,serverOrigin)==='internal'});
 }
 async function verifyServer(){await cloud.health();connected=true;return true;}
@@ -187,18 +189,26 @@ async function sessionVerified(){try{return trustedClientStatus(await cloud.stat
 async function verifySession(){signedIn=await sessionVerified(serverOrigin);if(!signedIn)notifications?.reset();return signedIn;}
 async function beginLogin(purpose='login'){
  if(loginBusy||connectionBusy)throw Error('로그인 또는 연결 설정을 처리 중입니다.');
- if(purpose!=='login')throw Error('문서 보관은 앱의 설정에서 확인해 주세요.');
+ if(!['login','phone'].includes(purpose))throw Error('문서 보관은 앱의 설정에서 확인해 주세요.');
  loginBusy=true;window?.setProgressBar(2);
- try{await verifyServer();return await beginCloudLogin();}
+ try{await verifyServer();return await (purpose==='phone'?beginPhoneLogin():beginCloudLogin());}
  finally{loginBusy=false;if(window&&!window.isDestroyed())window.setProgressBar(-1);}
 }
 function safeCloudDesktopReturn(value){try{const url=new URL(value||'/erp/home.html#today',desktopCloudOrigin);if(url.origin!==desktopCloudOrigin||url.pathname!=='/erp/home.html')return '/erp/home.html#today';const view=['mobile','desktop'].includes(url.searchParams.get('view'))?'?view='+url.searchParams.get('view'):'';return url.pathname+view+url.hash;}catch{return '/erp/home.html#today';}}
 async function beginCloudLogin(){
  signedIn=false;notifications?.reset();await window.loadFile(setupFile);
  const loginURL=await cloud.begin();
- try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('로그인 시간이 초과됐습니다. 다시 시도해 주세요.')),300000);cloudLogin={resolve,reject,timer};shell.openExternal(loginURL).catch(()=>reject(Error('기본 브라우저에서 로그인을 열지 못했습니다.')));});signedIn=true;await openERP();}
+ try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('로그인 시간이 초과됐습니다. 다시 시도해 주세요.')),300000);cloudLogin={resolve,reject,timer};shell.openExternal(loginURL).catch(()=>reject(Error('기본 브라우저에서 로그인을 열지 못했습니다.')));});signedIn=true;await rememberLogin('google');await openERP();}
  catch(error){await showSetup(error.message);throw error;}
  finally{if(cloudLogin){clearTimeout(cloudLogin.timer);cloudLogin=null;}cloud.cancel();}
+}
+// 휴대전화로 로그인한 직원은 Google 계정이 연결돼 있지 않을 수 있다. 업무 화면에서 로그인이 풀리면 Google 창 대신 첫 화면으로 돌려보낸다.
+const loginMethodFile=()=>path.join(app.getPath('userData'),'login-method');
+const rememberLogin=method=>writeFile(loginMethodFile(),method).catch(()=>{});
+const lastLoginWasPhone=()=>readFile(loginMethodFile(),'utf8').then(value=>value.trim()==='phone',()=>false);
+async function beginPhoneLogin(){
+ await openPhoneLogin({BrowserWindow,session,ipcMain,parent:window,exchange:idToken=>cloud.completePhone(idToken)});
+ signedIn=true;await rememberLogin('phone');await openERP();
 }
 async function receiveCloudCallback(args){
  const raw=args?.find(value=>typeof value==='string'&&value.startsWith('studio.keelson.gaon:'));if(!raw||!cloudLogin||serverOrigin!==desktopCloudOrigin)return;

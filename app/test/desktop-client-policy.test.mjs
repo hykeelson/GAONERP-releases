@@ -144,3 +144,25 @@ test('Workspace opens only current cloud schedule or employee in the system brow
  for(const path of ['schedule','schedule/'+id,'employees/'+id]){const target=webApp+'/erp/home.html#erp/'+path;assert.equal(workspaceBrowserURL(webApp+'/erp/home.html?other=sample#erp/'+path+'?filter=sample',webApp),target);}
  for(const value of ['https://outside.invalid/erp/home.html#erp/schedule',webApp+'/erp/home.html#erp/payments',webApp+'/erp/home.html#erp/schedule/javascript:alert(1)',webApp+'/erp/admin.html#erp/schedule'])assert.throws(()=>workspaceBrowserURL(value,webApp));
 });
+// 2026-12-22 휴대전화 로그인. 실제 번호·인증값은 쓰지 않는다.
+const phoneFixture=()=>{
+ const f=cloudFixture(),inner=f.fetcher;let exchange=()=>Response.json({accessToken:'FAKE_ACCESS_ONLY',refreshToken:'FAKE_REFRESH_ONLY',expiresAt:Date.now()+3600000});
+ f.fetcher=(url,options)=>{if(!url.endsWith('/gaon-firebase-login/exchange'))return inner(url,options);f.calls.push({url,options});return exchange();};
+ return Object.assign(f,{answer:next=>{exchange=next;}});
+};
+const FAKE_ID='FAKE_FIREBASE_ID_TOKEN_ONLY';
+test('휴대전화 로그인은 열쇠를 보관하고 화면에는 직원 상태만 돌려준다',async()=>{
+ const f=phoneFixture(),auth=createDesktopCloudSession(f),status=await auth.completePhone(FAKE_ID);
+ assert.equal(status.actor.id,'fake-employee');assert(!/FAKE_(ACCESS|REFRESH)/.test(JSON.stringify(status)));assert.equal(f.token,'FAKE_REFRESH_ONLY');
+ assert.equal(f.calls[0].options.headers.Origin,'https://gaon-erp-keelson.web.app');assert.deepEqual(JSON.parse(f.calls[0].options.body),{idToken:FAKE_ID});
+ assert.equal((await auth.request({path:'/api/gaon/home'})).status,200);
+});
+test('휴대전화 로그인 거절·지연·미등록 직원은 열쇠를 남기지 않는다',async()=>{
+ const f=phoneFixture(),auth=createDesktopCloudSession(f);
+ f.answer(()=>Response.json({error:'직원정보의 로그인 번호와 재직 상태를 확인해 주세요.'},{status:403}));await assert.rejects(auth.completePhone(FAKE_ID),error=>error.status===403&&/재직 상태/.test(error.message));
+ f.answer(()=>{throw Error('network');});await assert.rejects(auth.completePhone(FAKE_ID),error=>error.status===503);
+ f.answer(()=>Response.json({accessToken:'FAKE'}));await assert.rejects(auth.completePhone(FAKE_ID),/응답/);
+ await assert.rejects(auth.completePhone('short'),error=>error.status===400);
+ assert.equal(f.token,null);
+ const g=phoneFixture();g.rejectStaff();await assert.rejects(createDesktopCloudSession(g).completePhone(FAKE_ID),/직원/);assert.equal(g.token,null);
+});

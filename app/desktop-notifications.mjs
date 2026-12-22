@@ -6,6 +6,8 @@ export const desktopNotificationOptions=Object.freeze({title:'GAON ERP 업무 �
 // 2026-11-04 종류별 알림 문구. 이름·금액·메시지 내용은 넣지 않는다. 출동은 누를 때까지 화면에 남긴다(윈도우 timeoutType).
 export const desktopNotificationKinds=Object.freeze({
  talk:desktopNotificationOptions,
+ 'building-deadline':Object.freeze({title:'GAON ERP 건물 점검기한',body:'건물 점검기한을 확인해 주세요.',silent:false}),
+ 'moveout-deadline':Object.freeze({title:'GAON ERP 퇴실 만기',body:'다가오는 퇴실 내역을 확인해 주세요.',silent:false}),
  'work-deadline':Object.freeze({...desktopNotificationOptions,body:'담당 업무의 마감이 가까워졌습니다. 앱에서 확인해 주세요.'}),
  'work-dispatch':Object.freeze({title:'GAON ERP 출동 알림',body:'곧 출동 시간입니다. 눌러서 작업 내용을 확인해 주세요.',silent:false,timeoutType:'never',urgency:'critical'}),
  'payment-return':Object.freeze({title:'GAON ERP 보증금 반환 요청',body:'퇴실 정산이 끝나 보증금 반환 요청이 들어왔습니다. 눌러서 확인해 주세요.',silent:false,timeoutType:'never'}),
@@ -15,9 +17,24 @@ export const desktopNotificationKinds=Object.freeze({
 });
 const itemKind=item=>item?.kind===undefined?'talk':item.kind;
 // 앱이 받는 알림 종류와 각 종류가 꼭 가져야 할 id.
-const itemValid=item=>{if(!idPattern.test(item?.messageId))return false;const kind=itemKind(item);return kind==='talk'?idPattern.test(item.roomId):kind==='work-deadline'||kind==='work-dispatch'||kind==='work-intake'||kind==='work-progress'?idPattern.test(item.workId):kind==='payment-return'?idPattern.test(item.paymentId):false;};
-// 누르면 열 화면. 업무톡 · 작업 · 지급 요청.
-export function desktopNotificationRoute(item){const kind=itemKind(item);return kind==='talk'?'#erp/talk/'+item.roomId+'/'+item.messageId:kind==='payment-return'?'#erp/payment-requests/'+item.paymentId:'#erp/work-orders/'+item.workId;}
+const itemValid=item=>{
+ const validID=value=>typeof value==='string'&&idPattern.test(value);
+ if(!validID(item?.messageId))return false;
+ switch(itemKind(item)){
+  case 'talk':return validID(item.roomId);
+  case 'work-deadline':case 'work-dispatch':case 'work-intake':case 'work-progress':return validID(item.workId);
+  case 'payment-return':return validID(item.paymentId);
+  case 'building-deadline':return validID(item.buildingId)&&validID(item.buildingDeadlineId);
+  case 'moveout-deadline':return validID(item.leaseId);
+  default:return false;
+ }
+};
+// 웹 알림과 같은 건물 상세 및 다가오는 퇴실 위치를 연다.
+export function desktopNotificationRoute(item){
+ const kind=itemKind(item);
+ if(kind==='building-deadline')return '#area/properties/compliance/deadlines?building='+encodeURIComponent(item.buildingId);
+ if(kind==='moveout-deadline')return '#today?focus=moveout-expiry';
+ return kind==='talk'?'#erp/talk/'+item.roomId+'/'+item.messageId:kind==='payment-return'?'#erp/payment-requests/'+item.paymentId:'#erp/work-orders/'+item.workId;}
 // 윈도우 앱 ID(AUMID). 설치본 appId(docs/windows-release.package.json build.appId)와 같아야 윈도우 알림 센터에 뜬다. 코드 서명과는 별개.
 export const desktopAppUserModelId='studio.keelson.gaon.erp';
 export async function prepareWindowsNotificationShortcut({platform=process.platform,app,shell,exists=async file=>access(file).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;})}){
@@ -55,7 +72,7 @@ export function observeDesktopLogout(ses,{getOrigin,controller}){
 export function createDesktopNotifications({fetcher,getOrigin,isInternal,createNotification,supported=()=>true,preferences={read:async()=>({}),write:async()=>{}},onUnauthorized=()=>{},onOpen=()=>{},onTestOpen=()=>{},openSettings=async()=>{throw Error('운영체제의 알림 설정을 직접 열어 주세요.');},prepare=async()=>{},onShown=()=>{},clock=Date.now,setTimer=setTimeout,clearTimer=clearTimeout,interval=30000}={}){
  let scope='',cursor='',checkpoint=null,enabled=false,prepared=false,mode='mentions',connected=false,active=true,generation=0,working=null,timer=null,failures=0,message='',delivered=0,configuring=false;
  let prefs=null,testNotice=null,testTimer=null,testSequence=0,testState={state:'idle',at:null};const seen=new Set(),requests=new Set(),notices=new Map();
- const status=()=>({supported:!!supported(),authenticated:!!scope,enabled,mode,connected,running:active,delivered,message,test:{...testState}});
+ const status=()=>({supported:!!supported(),authenticated:!!scope,enabled,mode,connected,running:active,delivered,message,propertyDeadlines:true,test:{...testState}});
  // 종류마다 최신 알림 하나만 화면에 둔다. 출동이 업무톡에 덮이지 않게.
  const closeNotice=kind=>{for(const [key,old] of [...notices])if(kind===undefined||key===kind){notices.delete(key);try{old?.close();}catch{}}};
  function clearTest(){testSequence++;if(testTimer)clearTimer(testTimer);testTimer=null;const old=testNotice;testNotice=null;testState={state:'idle',at:null};try{old?.close();}catch{}}
@@ -63,10 +80,10 @@ export function createDesktopNotifications({fetcher,getOrigin,isInternal,createN
  const origin=()=>{const value=getOrigin();try{const u=new URL(value);return !u.username&&!u.password&&u.origin===value&&(u.protocol==='https:'||value==='http://127.0.0.1:4180')&&isInternal(value+'/erp/home.html#today')?value:'';}catch{return '';}};
  async function request(path,epoch){
   const base=origin();if(!base)throw Error('connection');const abort=new AbortController();requests.add(abort);const timeout=setTimer(()=>abort.abort(),12000);
-  try{const response=await fetcher(base+path,{headers:{Accept:'application/json'},cache:'no-store',credentials:'include',redirect:'error',signal:abort.signal});if(epoch!==generation||base!==origin())return null;if([401,403].includes(response.status)){cancel(true);onUnauthorized();return null;}if(!response.ok){const error=Error('connection');error.status=response.status;throw error;}const text=await response.text();if(text.length>65536)throw Error('response');const value=JSON.parse(text);return epoch===generation?value:null;}
+  try{const response=await fetcher(base+path,{headers:{Accept:'application/json'},cache:'no-store',credentials:'include',redirect:'error',signal:abort.signal});if(epoch!==generation||base!==origin())return null;if(response.status===401){cancel(true);onUnauthorized();return null;}if(response.status===403){cancel(false);enabled=false;connected=false;message='이 계정은 알림 메뉴 권한이 없어 이 기기로 알림을 받지 않아요.';return null;}/* 2026-12-10 전수검사: 알림 권한 없음(403)을 로그아웃으로 처리하지 않는다 */if(!response.ok){const error=Error('connection');error.status=response.status;throw error;}const text=await response.text();if(text.length>65536)throw Error('response');const value=JSON.parse(text);return epoch===generation?value:null;}
   finally{clearTimer(timeout);requests.delete(abort);}
  }
- function schedule(quick=false){if(!active||!enabled)return;if(timer)clearTimer(timer);timer=setTimer(()=>{timer=null;refresh();},quick?1000:Math.min(300000,interval*2**Math.min(failures,4)));timer.unref?.();}
+ function schedule(quick=false){if(!active||!enabled&&!failures)return;/* 2026-12-10 전수검사: 첫 조회가 실패해도 안내대로 다시 시도한다 */if(timer)clearTimer(timer);timer=setTimer(()=>{timer=null;refresh();},quick?1000:Math.min(300000,interval*2**Math.min(failures,4)));timer.unref?.();}
  // 윈도우 알림은 시작 메뉴 바로가기(앱 ID 포함)가 있어야 뜬다. 기본 켬일 때도 한 번 확인한다. 실패해도 알림 시도는 계속.
  function ensurePrepared(){if(prepared)return;prepared=true;Promise.resolve().then(prepare).catch(()=>{prepared=false;message='시작 메뉴의 GAON ERP 바로가기를 확인해 주세요. 알림이 안 보일 수 있어요.';});}
  const prefKey=()=>createHash('sha256').update(origin()+'|'+scope).digest('hex');
@@ -75,7 +92,11 @@ export function createDesktopNotifications({fetcher,getOrigin,isInternal,createN
   const kind=itemKind(item);
   try{
    let ok=false;
-   if(['work-dispatch','payment-return','work-intake','work-progress'].includes(kind)){const result=await request('/api/gaon/push/inbox?open='+item.messageId,epoch);ok=!!result&&result.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&result.kind===kind&&(kind==='payment-return'?result.paymentId===item.paymentId:result.workId===item.workId);}
+   if(kind==='building-deadline'||kind==='moveout-deadline'){
+    const result=await request('/api/gaon/push?eventId='+item.messageId,epoch);
+    ok=result?.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&result.kind===kind&&
+     (kind==='building-deadline'?result.buildingId===item.buildingId&&result.buildingDeadlineId===item.buildingDeadlineId:result.leaseId===item.leaseId);
+   }else if(['work-dispatch','payment-return','work-intake','work-progress'].includes(kind)){const result=await request('/api/gaon/push/inbox?open='+item.messageId,epoch);ok=!!result&&result.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&result.kind===kind&&(kind==='payment-return'?result.paymentId===item.paymentId:result.workId===item.workId);}
    else{const result=await request('/api/gaon/push?messageId='+item.messageId,epoch);ok=!!result&&result.canOpen===true&&result.identityId===expectedScope.split(':')[1]&&(kind==='work-deadline'?result.workId===item.workId:result.roomId===item.roomId);}
    if(!ok||epoch!==generation||scope!==expectedScope)return;
    const url=origin()+'/erp/home.html'+desktopNotificationRoute(item);if(!isInternal(url))return;await onOpen(url);closeNotice(kind);
@@ -85,7 +106,7 @@ export function createDesktopNotifications({fetcher,getOrigin,isInternal,createN
   if(!active)return status();if(working)return working;
   const epoch=generation;let more=false,attemptedResume=false,operation;
   operation=(async()=>{try{
-   const requestedMode=mode,query=new URLSearchParams({mode,deadlines:'1',alerts:'2',intake:'1'});if(cursor&&enabled)query.set('cursor',cursor);else if(enabled&&checkpoint){attemptedResume=true;query.set('checkpoint',JSON.stringify(checkpoint));}
+   const requestedMode=mode,query=new URLSearchParams({mode,deadlines:'1',alerts:'2',intake:'1',propertyDeadlines:'1'});if(cursor&&enabled)query.set('cursor',cursor);else if(enabled&&checkpoint){attemptedResume=true;query.set('checkpoint',JSON.stringify(checkpoint));}
    const result=await request('/api/gaon/push/inbox?'+query,epoch);if(!result||epoch!==generation)return status();
    if(!scopePattern.test(result.identityScope)||typeof result.cursor!=='string'||!result.cursor||result.cursor.length>4096||!Array.isArray(result.items)||result.items.length>100||result.items.some(item=>!itemValid(item)))throw Error('response');
    const nextCheckpoint=result.checkpoint;
