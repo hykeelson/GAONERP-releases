@@ -68,7 +68,10 @@ export async function openPhoneLogin({BrowserWindow,session,ipcMain,parent,excha
  for(const name of ['will-navigate','will-redirect'])contents.on(name,(event,legacy)=>{if((event.url||legacy)!==phoneLoginURL)event.preventDefault();});
  contents.on('will-attach-webview',event=>event.preventDefault());
  contents.on('page-title-updated',event=>event.preventDefault());
- window.once('ready-to-show',()=>window.show());
+ // 화면 준비 신호가 안 와도 창은 띄운다. 윈도우에서는 이 창이 앞 창을 잠그므로 숨은 채로 두면 프로그램 전체가 멈춘 것처럼 보인다.
+ const reveal=()=>{if(!window.isDestroyed()&&!window.isVisible())window.show();};
+ const showing=setTimeout(reveal,2000);let opening=null;
+ window.once('ready-to-show',reveal);
  try{
   return await new Promise((resolve,reject)=>{
    window.once('closed',()=>reject(Error('휴대전화 로그인을 취소했습니다.')));
@@ -78,9 +81,12 @@ export async function openPhoneLogin({BrowserWindow,session,ipcMain,parent,excha
     try{const value=await exchange(idToken);setImmediate(()=>resolve(value));return {ok:true};}
     catch(error){return {ok:false,message:error.status?error.message:'직원 로그인 서버 연결이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.'};}
    });
-   serveAssets(contents).then(()=>window.loadURL(phoneLoginURL)).catch(()=>reject(Error('휴대전화 로그인 화면을 열지 못했습니다.')));
+   const failed=()=>reject(Error('휴대전화 로그인 화면을 열지 못했습니다. 다시 눌러 주세요.'));
+   opening=setTimeout(failed,30000);
+   serveAssets(contents).then(()=>window.loadURL(phoneLoginURL)).then(()=>clearTimeout(opening),failed);
   });
  }finally{
+  clearTimeout(showing);clearTimeout(opening);
   ipcMain.removeHandler('gaon-phone:exchange');
   if(!window.isDestroyed())window.destroy();
   await ses.clearStorageData().catch(()=>{});

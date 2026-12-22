@@ -1,6 +1,6 @@
 {
   "name": "gaon-erp-windows",
-  "version": "0.3.22",
+  "version": "0.3.23",
   "description": "GAON ERP Windows client",
   "productName": "GAON ERP",
   "author": "GAON ERP",
@@ -9,7 +9,7 @@
   "main": "app/desktop-client-main.mjs",
   "scripts": {
     "test": "node --test app/test/desktop-client-policy.test.mjs app/test/desktop-release-package.test.mjs app/test/desktop-updater.test.mjs",
-    "smoke": "node app/test/desktop-client-smoke.mjs",
+    "smoke": "node app/test/desktop-client-smoke.mjs && node app/test/desktop-login-flow-smoke.mjs",
     "build:win": "electron-builder --win nsis zip --x64 --publish never"
   },
   "dependencies": {

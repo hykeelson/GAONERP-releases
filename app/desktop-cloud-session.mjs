@@ -4,14 +4,22 @@ export const desktopCloudOrigin='https://gaon-erp-keelson.web.app';
 export const desktopCloudAPI='https://xclpqltmkylbavfzitfa.supabase.co/functions/v1/gaon-api';
 export const desktopPhoneEdge='https://xclpqltmkylbavfzitfa.supabase.co/functions/v1/gaon-firebase-login';
 export const desktopOAuthCallback='studio.keelson.gaon://auth/callback';
+// 2026-12-22: Google 로그인을 마치면 회사 웹의 결과 화면(login-return.html)을 거쳐 프로그램으로 돌아온다.
+// 프로그램 주소로 바로 보내면 브라우저 탭이 Google 화면에서 계속 도는 것처럼 보이고, 거절된 이유도 알 수 없었다.
+export const desktopLoginReturn=desktopCloudOrigin+'/erp/login-return.html';
+export const desktopLoginWaitMs=10*60*1000;
 const fail=(message,status=503,code='UNAVAILABLE')=>{throw Object.assign(Error(message),{status,code});};
 const json=(status,data)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
-export function desktopCallbackCode(raw){
+const attemptPattern=/^[-_A-Za-z0-9]{16,64}$/;
+export function desktopCallback(raw){
  let url;try{url=new URL(raw);}catch{fail('로그인 복귀 주소를 확인할 수 없습니다.',400);}
  if(url.protocol!=='studio.keelson.gaon:'||url.hostname!=='auth'||url.pathname!=='/callback'||url.port||url.username||url.password||url.hash)fail('허용되지 않은 로그인 복귀 주소입니다.',400);
- if([...url.searchParams.keys()].some(key=>!['code','error','error_code','error_description'].includes(key)))fail('로그인 연결을 다시 시작해 주세요.',400);
- if(['error','error_code','error_description'].some(key=>url.searchParams.has(key)))fail('Google 로그인을 완료하지 못했습니다. 다시 시도해 주세요.',400,'LOGIN_CANCELLED');
- const codes=url.searchParams.getAll('code');if(codes.length!==1||!codes[0]||codes[0].length>4096||/[\x00-\x20\x7f]/.test(codes[0]))fail('로그인 연결을 다시 시작해 주세요.',400);return codes[0];
+ if([...url.searchParams.keys()].some(key=>!['code','attempt','error','error_code','error_description'].includes(key)))fail('로그인 연결을 다시 시작해 주세요.',400);
+ if(url.searchParams.get('error')==='not_staff')fail('방금 고른 Google 주소가 직원정보에 적힌 이메일과 달라요. 관리자에게 그 주소를 알려 주거나 휴대전화 번호로 로그인해 주세요.',403,'LOGIN_NOT_STAFF');
+ if(['error','error_code','error_description'].some(key=>url.searchParams.has(key)))fail('Google 로그인을 마치지 못했어요. 버튼을 다시 눌러 주세요.',400,'LOGIN_CANCELLED');
+ const codes=url.searchParams.getAll('code'),attempts=url.searchParams.getAll('attempt');
+ if(codes.length!==1||!codes[0]||codes[0].length>4096||/[\x00-\x20\x7f]/.test(codes[0])||attempts.length!==1||!attemptPattern.test(attempts[0]))fail('로그인 연결을 다시 시작해 주세요.',400);
+ return {code:codes[0],attempt:attempts[0]};
 }
 export function desktopCloudPath(value){
  if(typeof value!=='string'||value.length>8192||/[\x00-\x20\x7f\\#]/.test(value)||!value.startsWith('/api/gaon/')||value.split('?')[0].includes('..')/* 2026-12-10 전수검사: 검색어의 '..'는 막지 않는다. 경로만 본다 */)fail('허용되지 않은 업무 요청입니다.',400,'INPUT');
@@ -28,11 +36,14 @@ export function createDesktopCredentialStore({file,safeStorage,fs={readFile,writ
 }
 export function createDesktopCloudSession({store,fetcher=fetch,now=Date.now,onUnauthorized=()=>{},random=()=>randomBytes(32).toString('base64url')}={}){
  if(!store||!['read','write','remove'].every(k=>typeof store[k]==='function'))throw Error('Protected credential store required');
- let current=null,refreshing=null,pending=null,generation=0;
+ let current=null,refreshing=null,generation=0;
+ // 버튼을 여러 번 눌러 로그인 탭이 둘 이상 열려도 어느 탭에서 마치든 받아 준다.
+ const attempts=new Map();
  // 2026-10-29: 큰 자료(건물·세대 원장)와 사진 올리기가 사무실 인터넷에서 25초를 넘겨 설치 앱에서만 실패했다. 웹처럼 넉넉히 기다린다.
  const raw=async(path,options={})=>{try{return await fetcher(desktopCloudAPI+path,{...options,headers:{Origin:desktopCloudOrigin,...options.headers},credentials:'omit',redirect:'error',cache:'no-store',signal:options.signal||AbortSignal.timeout(90000)});}catch{fail('업무 서버 연결이 지연되고 있습니다. 입력한 내용은 유지됩니다.');}};
  const validSession=value=>typeof value?.accessToken==='string'&&!!value.accessToken&&typeof value.refreshToken==='string'&&!!value.refreshToken&&Number.isFinite(value.expiresAt)&&value.expiresAt>now();
- async function clear(){generation++;current=null;pending=null;await store.remove();onUnauthorized();}
+ async function forget(){generation++;current=null;await store.remove();onUnauthorized();}
+ async function clear(){attempts.clear();await forget();}
  async function authPost(action,body){const response=await raw('/api/gaon/auth/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok){if(response.status===401||response.status===403){await clear();fail('등록된 직원 계정으로 다시 로그인해 주세요.',401,'AUTH_REQUIRED');}fail('로그인 서버 연결이 지연되고 있습니다. 다시 시도해 주세요.');}let value;try{value=await response.json();}catch{fail('로그인 서버 응답을 확인하지 못했습니다.');}if(!validSession(value))fail('로그인 서버 응답을 확인하지 못했습니다.');return value;}
  async function identity(session){const response=await raw('/api/gaon/auth/status',{headers:{Authorization:'Bearer '+session.accessToken}});if(response.status===401||response.status===403){await clear();fail('직원 등록과 접근 권한을 확인해 주세요.',401,'AUTH_REQUIRED');}if(!response.ok)fail('직원 권한 확인이 지연되고 있습니다.');const status=await response.json();if(status?.signedIn!==true||!status.actor?.id||!['admin','lead','staff'].includes(status.role))fail('직원 권한을 확인하지 못했습니다.',403,'AUTH_REQUIRED');return status;}
  async function ensure(){
@@ -54,12 +65,29 @@ export function createDesktopCloudSession({store,fetcher=fetch,now=Date.now,onUn
   request,
   async health(){const response=await raw('/api/gaon/auth/status');if(!response.ok)fail('GAON 서버 연결을 확인하지 못했습니다.');const status=await response.json();if(status.signedIn!==false||status.googleEnabled!==true)fail('GAON 서버 응답을 확인하지 못했습니다.');return true;},
   async status(){const session=await ensure();return session?identity(session):{signedIn:false,googleEnabled:true};},
-  async begin(){await clear();const verifier=random();if(!/^[-_A-Za-z0-9]{43,128}$/.test(verifier))fail('로그인을 시작하지 못했습니다.');pending={verifier,createdAt:now()};const url=new URL('https://xclpqltmkylbavfzitfa.supabase.co/auth/v1/authorize');url.search=new URLSearchParams({provider:'google',redirect_to:desktopOAuthCallback,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'s256',prompt:'select_account'});return url.href;},
-  async complete(rawURL){const code=desktopCallbackCode(rawURL),flow=pending;if(!flow||now()-flow.createdAt>300000){pending=null;fail('로그인 연결이 만료됐습니다. 다시 시도해 주세요.',401,'AUTH_REQUIRED');}pending=null;const epoch=generation,session=await authPost('exchange',{code,verifier:flow.verifier});const status=await identity(session);if(epoch!==generation)fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');await store.write(session.refreshToken);if(epoch!==generation){await store.remove();fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');}current=session;return status;},
+  async begin(){
+   await forget();
+   for(const [key,item] of attempts)if(now()-item.createdAt>desktopLoginWaitMs)attempts.delete(key);
+   while(attempts.size>=5)attempts.delete(attempts.keys().next().value);
+   const verifier=random(),attempt=random().slice(0,43);
+   if(!/^[-_A-Za-z0-9]{43,128}$/.test(verifier)||!attemptPattern.test(attempt))fail('로그인을 시작하지 못했습니다.');
+   attempts.set(attempt,{verifier,createdAt:now()});
+   const url=new URL('https://xclpqltmkylbavfzitfa.supabase.co/auth/v1/authorize');
+   url.search=new URLSearchParams({provider:'google',redirect_to:desktopLoginReturn+'?attempt='+attempt,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'s256',prompt:'select_account'});
+   return url.href;
+  },
+  async complete(rawURL){
+   const {code,attempt}=desktopCallback(rawURL),flow=attempts.get(attempt);attempts.delete(attempt);
+   if(!flow||now()-flow.createdAt>desktopLoginWaitMs)fail('로그인한 지 오래돼 연결이 끊겼어요. 버튼을 다시 눌러 주세요.',401,'AUTH_REQUIRED');
+   const epoch=generation,session=await authPost('exchange',{code,verifier:flow.verifier});const status=await identity(session);
+   if(epoch!==generation)fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');await store.write(session.refreshToken);
+   if(epoch!==generation){await store.remove();fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');}
+   attempts.clear();current=session;return status;
+  },
   // 휴대전화 인증 확인값을 업무 로그인으로 바꾼다. 로그인 열쇠는 화면에 돌려주지 않는다.
   async completePhone(idToken){
    if(typeof idToken!=='string'||idToken.length<20||idToken.length>12000)fail('휴대전화 인증을 다시 진행해 주세요.',400,'INPUT');
-   const epoch=++generation;pending=null;current=null;let response;
+   const epoch=++generation;attempts.clear();current=null;let response;
    try{response=await fetcher(desktopPhoneEdge+'/exchange',{method:'POST',headers:{Origin:desktopCloudOrigin,'Content-Type':'application/json'},body:JSON.stringify({idToken}),credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(60000)});}catch{fail('직원 로그인 서버 연결이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.');}
    const value=await response.json().catch(()=>({}));
    if(!response.ok)fail(typeof value?.error==='string'&&value.error?value.error:'휴대전화 로그인을 완료하지 못했습니다. 다시 시도해 주세요.',[400,401,403,429].includes(response.status)?response.status:503,'AUTH_REQUIRED');
@@ -68,7 +96,7 @@ export function createDesktopCloudSession({store,fetcher=fetch,now=Date.now,onUn
    await store.write(value.refreshToken);if(epoch!==generation){await store.remove();fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');}
    current=value;return status;
   },
-  cancel(){pending=null;},clear
+  cancel(){attempts.clear();},clear
  });
 }
 export async function desktopCloudReply(response){

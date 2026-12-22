@@ -25,7 +25,7 @@ const partition='persist:gaon-erp-client';
 // 첫 화면이 읽어도 되는 앱 안 파일. 여기에 없는 파일은 막힌다 — 2026-10-28 빛줄기·로고·글꼴이 빠져 첫 화면이 멈췄던 일 (desktop-release-package.test.mjs 가 대조).
 const setupAssets=['desktop-client-setup.html','desktop-client-setup.css','desktop-client-setup.mjs','desktop-login-motion.mjs','desktop-gaon-symbol.svg','desktop-fonts/Pretendard-Regular.otf','desktop-fonts/Pretendard-Medium.otf','desktop-fonts/Pretendard-Bold.ttf'];
 const setupAssetURLs=new Set(setupAssets.map(file=>pathToFileURL(path.join(here,file)).href));
-let taxProfiles,taxDaily,taxTimer,updater,window,manualWindow,serverOrigin='',connected=false,signedIn=false,loginBusy=false,quitting=false,statusMessage='',locationGranted=false,notifications,connectionBusy=false,cloud,cloudLogin=null,cloudReturn='/erp/home.html#today';
+let taxProfiles,taxDaily,taxTimer,updater,window,manualWindow,serverOrigin='',connected=false,signedIn=false,loginBusy=false,quitting=false,statusMessage='',statusProblem=false,locationGranted=false,notifications,connectionBusy=false,cloud,cloudReturn='/erp/home.html#today';
 if(!app.isPackaged&&process.env.GAON_DESKTOP_TEST_USER_DATA)app.setPath('userData',path.resolve(process.env.GAON_DESKTOP_TEST_USER_DATA));
 if(!app.requestSingleInstanceLock())app.quit();
 else{
@@ -34,7 +34,7 @@ else{
  app.on('activate',()=>window?focus():start().catch(fail));
  // 2026-11-04 창을 닫아도 작업표시줄 알림 영역(트레이)에 남아 알림을 받는다. 트레이의 「종료」로만 끈다.
  app.on('window-all-closed',()=>{if(quitting)app.quit();});
- app.on('before-quit',()=>{quitting=true;clearInterval(taxTimer);updater?.stop();cloud?.cancel();cloudLogin?.reject(Error('앱을 종료했습니다.'));notifications?.stop();});
+ app.on('before-quit',()=>{quitting=true;clearInterval(taxTimer);updater?.stop();cloud?.cancel();notifications?.stop();});
  app.whenReady().then(start).catch(fail);
 }
 const ses=()=>session.fromPartition(partition);
@@ -158,10 +158,10 @@ function configureIPC(){
   return {actor,...collected};
  });
  ipcMain.handle('gaon-cloud:request',async(event,input)=>{cloudSender(event);try{if(input?.path==='/api/gaon/auth/logout'){taxDaily?.clear();await taxProfiles.clear();}const response=await cloud.request(input);if(input?.path==='/api/gaon/auth/logout'&&response.ok){notifications?.reset();await ses().clearStorageData({origin:desktopCloudOrigin});}return await desktopCloudReply(response);}catch(error){return desktopCloudReply(Response.json({error:error.status?error.message:'업무 연결을 확인하지 못했습니다.'},{status:[400,401,403,405,413].includes(error.status)?error.status:503}));}});
- ipcMain.handle('gaon-cloud:login',async(event,returnTo)=>{cloudSender(event);cloudReturn=safeCloudDesktopReturn(returnTo);if(await lastLoginWasPhone()){signedIn=false;notifications?.reset();await showSetup('로그인이 풀렸습니다. 휴대전화 번호로 다시 로그인해 주세요.');return {signedIn:false};}await beginLogin();return {signedIn:true};});
- ipcMain.handle('gaon-client:state',event=>{setupSender(event);return {serverOrigin,connected,signedIn,message:statusMessage||(connected?(signedIn?'직원 로그인이 확인됐습니다.':'등록된 직원 계정으로 로그인해 주세요.'):'회사 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.')};});
+ ipcMain.handle('gaon-cloud:login',async(event,returnTo)=>{cloudSender(event);cloudReturn=safeCloudDesktopReturn(returnTo);if(await lastLoginWasPhone()){signedIn=false;notifications?.reset();await showSetup('로그인이 풀렸습니다. 휴대전화 번호로 다시 로그인해 주세요.');return {signedIn:false};}await beginLogin();return {signedIn:false};});
+ ipcMain.handle('gaon-client:state',event=>{setupSender(event);return {serverOrigin,connected,signedIn,problem:statusProblem,message:statusMessage||(connected?(signedIn?'직원 로그인이 확인됐습니다.':'등록된 직원 계정으로 로그인해 주세요.'):'회사 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.')};});
  ipcMain.handle('gaon-client:reconnect',async event=>{setupSender(event);return updateConnection(async()=>{await verifyServer();signedIn=await sessionVerified(serverOrigin);statusMessage=signedIn?'직원 로그인이 확인됐습니다.':'등록된 직원 계정으로 로그인해 주세요.';return {serverOrigin,connected,signedIn,message:statusMessage};});});
- ipcMain.handle('gaon-client:login',async event=>{setupSender(event);await beginLogin();return {message:'직원 로그인이 완료됐습니다.'};});
+ ipcMain.handle('gaon-client:login',async event=>{setupSender(event);await beginLogin();return {message:loginWaiting};});
  ipcMain.handle('gaon-client:phone-login',async event=>{setupSender(event);await beginLogin('phone');return {message:'직원 로그인이 완료됐습니다.'};});
  ipcMain.handle('gaon-client:open-app',async event=>{setupSender(event);if(loginBusy||connectionBusy)throw Error('로그인 또는 연결 설정을 처리 중입니다.');if(!await verifySession())throw Error('직원 로그인이 필요합니다.');await openERP();return {opened:true};});
  ipcMain.handle('gaon-client:manual',async event=>{setupSender(event);await openManual();return {opened:true};});
@@ -188,34 +188,44 @@ async function updateConnection(action){if(loginBusy||connectionBusy)throw Error
 async function sessionVerified(){try{return trustedClientStatus(await cloud.status());}catch(error){if(error.status===401||error.status===403)return false;throw error;}}
 async function verifySession(){signedIn=await sessionVerified(serverOrigin);if(!signedIn)notifications?.reset();return signedIn;}
 async function beginLogin(purpose='login'){
- if(loginBusy||connectionBusy)throw Error('로그인 또는 연결 설정을 처리 중입니다.');
+ if(loginBusy||connectionBusy)throw Error('로그인을 처리하고 있어요. 잠시 뒤 다시 눌러 주세요.');
  if(!['login','phone'].includes(purpose))throw Error('문서 보관은 앱의 설정에서 확인해 주세요.');
  loginBusy=true;window?.setProgressBar(2);
  try{await verifyServer();return await (purpose==='phone'?beginPhoneLogin():beginCloudLogin());}
  finally{loginBusy=false;if(window&&!window.isDestroyed())window.setProgressBar(-1);}
 }
 function safeCloudDesktopReturn(value){try{const url=new URL(value||'/erp/home.html#today',desktopCloudOrigin);if(url.origin!==desktopCloudOrigin||url.pathname!=='/erp/home.html')return '/erp/home.html#today';const view=['mobile','desktop'].includes(url.searchParams.get('view'))?'?view='+url.searchParams.get('view'):'';return url.pathname+view+url.hash;}catch{return '/erp/home.html#today';}}
+// 2026-12-22: 브라우저를 여는 데서 끝낸다. 예전에는 로그인을 마칠 때까지 최대 5분을 붙잡고 있어서, 브라우저 창을 닫으면
+// 어느 버튼을 눌러도 「처리 중입니다」만 나왔다. 결과는 receiveCloudCallback 이 언제든 받는다.
+const loginWaiting='브라우저에서 Google 로그인을 마쳐 주세요. 창을 닫았거나 반응이 없으면 버튼을 다시 눌러 주세요.';
 async function beginCloudLogin(){
- signedIn=false;notifications?.reset();await window.loadFile(setupFile);
+ signedIn=false;notifications?.reset();
  const loginURL=await cloud.begin();
- try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('로그인 시간이 초과됐습니다. 다시 시도해 주세요.')),300000);cloudLogin={resolve,reject,timer};shell.openExternal(loginURL).catch(()=>reject(Error('기본 브라우저에서 로그인을 열지 못했습니다.')));});signedIn=true;await rememberLogin('google');await openERP();}
- catch(error){await showSetup(error.message);throw error;}
- finally{if(cloudLogin){clearTimeout(cloudLogin.timer);cloudLogin=null;}cloud.cancel();}
+ if(window.webContents.getURL()===setupURL)statusMessage=loginWaiting;else await showSetup(loginWaiting);
+ try{await shell.openExternal(loginURL);}
+ catch{statusMessage='';throw Error('기본 브라우저를 열지 못했습니다. 휴대전화 번호로 로그인해 주세요.');}
 }
 // 휴대전화로 로그인한 직원은 Google 계정이 연결돼 있지 않을 수 있다. 업무 화면에서 로그인이 풀리면 Google 창 대신 첫 화면으로 돌려보낸다.
 const loginMethodFile=()=>path.join(app.getPath('userData'),'login-method');
 const rememberLogin=method=>writeFile(loginMethodFile(),method).catch(()=>{});
 const lastLoginWasPhone=()=>readFile(loginMethodFile(),'utf8').then(value=>value.trim()==='phone',()=>false);
 async function beginPhoneLogin(){
+ cloud.cancel();
  await openPhoneLogin({BrowserWindow,session,ipcMain,parent:window,exchange:idToken=>cloud.completePhone(idToken)});
  signedIn=true;await rememberLogin('phone');await openERP();
 }
 async function receiveCloudCallback(args){
- const raw=args?.find(value=>typeof value==='string'&&value.startsWith('studio.keelson.gaon:'));if(!raw||!cloudLogin||serverOrigin!==desktopCloudOrigin)return;
- const waiting=cloudLogin;if(waiting.processing)return;waiting.processing=true;try{await cloud.complete(raw);waiting.resolve();}catch{waiting.reject(Error('Google 로그인을 완료하지 못했습니다. 직원 등록과 로그인 복귀 설정을 확인해 주세요.'));}
+ const raw=args?.find(value=>typeof value==='string'&&value.startsWith('studio.keelson.gaon:'));
+ if(!raw||!cloud||!window||signedIn||loginBusy||serverOrigin!==desktopCloudOrigin)return;
+ loginBusy=true;window.setProgressBar(2);let problem='';
+ try{await cloud.complete(raw);signedIn=true;await rememberLogin('google');}
+ catch(error){signedIn=false;problem=error.status?error.message:'Google 로그인을 마치지 못했어요. 버튼을 다시 눌러 주세요.';}
+ finally{loginBusy=false;if(!window.isDestroyed())window.setProgressBar(-1);}
+ try{if(problem)await showSetup(problem,true);else await openERP();}
+ catch{await showSetup('업무 화면을 열지 못했습니다. 인터넷 연결을 확인해 주세요.',true).catch(()=>{});}
 }
-async function showSetup(message=''){
- statusMessage=message;await window.loadFile(setupFile);focus();
+async function showSetup(message='',problem=false){
+ statusMessage=message;statusProblem=problem;await window.loadFile(setupFile);focus();
  if(!app.isPackaged&&process.env.GAON_DESKTOP_SMOKE==='1'){
   const state=await window.webContents.executeJavaScript('window.gaonDesktop.state()'),bridge=await window.webContents.executeJavaScript("(async()=>({version:window.gaonDesktopCloud?.version,denied:await window.gaonDesktopCloud.request({path:'/api/gaon/home'}).then(()=>false,()=>true)}))()"),preferences=window.webContents.getLastWebPreferences();
   let protectedStorage=null;if(process.platform==='win32'){const fixtureStore=createDesktopCredentialStore({file:path.join(app.getPath('userData'),'smoke-protected.bin'),safeStorage});const marker='GAON_TEST_ONLY_NOT_A_REAL_CREDENTIAL';await fixtureStore.write(marker);const raw=await readFile(path.join(app.getPath('userData'),'smoke-protected.bin'));protectedStorage={roundTrip:await fixtureStore.read()===marker,encrypted:!raw.includes(Buffer.from(marker))};await fixtureStore.remove();if(!protectedStorage.roundTrip||!protectedStorage.encrypted)throw Error('Windows protected storage check failed');}

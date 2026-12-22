@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -38,7 +39,7 @@ test('server identity, staff status, downloads and renderer flags are narrow',()
 });
 
 // Desktop public-cloud flows use synthetic credentials and in-memory storage only.
-import {createDesktopCloudSession,createDesktopCredentialStore,desktopOAuthCallback,desktopCallbackCode,desktopCloudPath,desktopCloudReply} from '../desktop-cloud-session.mjs';
+import {createDesktopCloudSession,createDesktopCredentialStore,desktopOAuthCallback,desktopLoginReturn,desktopLoginWaitMs,desktopCallback,desktopCloudPath,desktopCloudReply} from '../desktop-cloud-session.mjs';
 const cloudFixture=()=>{
  let token=null,refreshes=0,exchanges=0,businessStatus=200,businessBody={saved:true},staffAllowed=true;
  const calls=[],store={read:async()=>token,write:async v=>{token=v;},remove:async()=>{token=null;}};
@@ -46,12 +47,31 @@ const cloudFixture=()=>{
  const fetcher=async(url,options)=>{calls.push({url,options});if(url.endsWith('/auth/refresh')){refreshes++;return Response.json(session);}if(url.endsWith('/auth/exchange')){exchanges++;return Response.json(session);}if(url.endsWith('/auth/status'))return options.headers.Authorization?(staffAllowed?Response.json({signedIn:true,role:'staff',actor:{id:'fake-employee'}}):Response.json({error:'not admitted'},{status:403})):Response.json({signedIn:false,googleEnabled:true});return Response.json(businessBody,{status:businessStatus});};
  return {store,calls,fetcher,get token(){return token;},get refreshes(){return refreshes;},get exchanges(){return exchanges;},seed:v=>token=v,rejectStaff:()=>staffAllowed=false,reply:(status,body)=>{businessStatus=status;businessBody=body;}};
 };
+const attemptOf=raw=>new URL(new URL(raw).searchParams.get('redirect_to')).searchParams.get('attempt');
+const returned=(raw,code='FAKE_CODE')=>desktopOAuthCallback+'?code='+code+'&attempt='+attemptOf(raw);
 test('desktop OAuth uses PKCE/system-browser callback; renderer receives no session credential',async()=>{
- const f=cloudFixture(),auth=createDesktopCloudSession(f);const url=new URL(await auth.begin());assert.equal(url.searchParams.get('redirect_to'),desktopOAuthCallback);assert.equal(url.searchParams.get('code_challenge_method'),'s256');assert.equal(url.searchParams.get('prompt'),'select_account');assert(!url.searchParams.has('code_verifier'));
- const status=await auth.complete(desktopOAuthCallback+'?code=FAKE_CODE');assert.equal(status.actor.id,'fake-employee');assert(!JSON.stringify(status).includes('FAKE_ACCESS_ONLY'));assert.equal(f.token,'FAKE_REFRESH_ONLY');await assert.rejects(auth.complete(desktopOAuthCallback+'?code=FAKE_CODE'));assert.equal(f.exchanges,1);
+ const f=cloudFixture(),auth=createDesktopCloudSession(f),raw=await auth.begin(),url=new URL(raw);assert.equal(url.searchParams.get('redirect_to'),desktopLoginReturn+'?attempt='+attemptOf(raw));assert.equal(url.searchParams.get('code_challenge_method'),'s256');assert.equal(url.searchParams.get('prompt'),'select_account');assert(!url.searchParams.has('code_verifier'));
+ const status=await auth.complete(returned(raw));assert.equal(status.actor.id,'fake-employee');assert(!JSON.stringify(status).includes('FAKE_ACCESS_ONLY'));assert.equal(f.token,'FAKE_REFRESH_ONLY');await assert.rejects(auth.complete(returned(raw)));assert.equal(f.exchanges,1);
 });
 test('desktop login refuses unregistered staff before persisting refresh credentials',async()=>{
- const f=cloudFixture(),auth=createDesktopCloudSession(f);await auth.begin();f.rejectStaff();await assert.rejects(auth.complete(desktopOAuthCallback+'?code=FAKE_CODE'),/직원/);assert.equal(f.token,null);
+ const f=cloudFixture(),auth=createDesktopCloudSession(f),raw=await auth.begin();f.rejectStaff();await assert.rejects(auth.complete(returned(raw)),/직원/);assert.equal(f.token,null);
+});
+test('2026-12-22 로그인 버튼을 두 번 눌러도 먼저 연 탭에서 마칠 수 있고, 각 탭은 자기 확인값을 쓴다',async()=>{
+ const f=cloudFixture(),auth=createDesktopCloudSession(f),first=await auth.begin(),second=await auth.begin();assert.notEqual(attemptOf(first),attemptOf(second));
+ await auth.complete(returned(first));
+ const sent=JSON.parse(f.calls.find(call=>call.url.endsWith('/auth/exchange')).options.body),challenge=createHash('sha256').update(sent.verifier).digest('base64url');
+ assert.equal(challenge,new URL(first).searchParams.get('code_challenge'));assert.notEqual(challenge,new URL(second).searchParams.get('code_challenge'));
+ await assert.rejects(auth.complete(returned(second)),/다시 눌러/);assert.equal(f.exchanges,1);assert.equal(f.token,'FAKE_REFRESH_ONLY');
+});
+test('2026-12-22 거절은 이유를 말하고, 다시 누르면 바로 새로 시작한다',async()=>{
+ const f=cloudFixture(),auth=createDesktopCloudSession(f),first=await auth.begin();
+ await assert.rejects(auth.complete(desktopOAuthCallback+'?error=not_staff&attempt='+attemptOf(first)),error=>error.code==='LOGIN_NOT_STAFF'&&/이메일/.test(error.message));
+ await assert.rejects(auth.complete(desktopOAuthCallback+'?error=cancelled&attempt='+attemptOf(first)),error=>error.code==='LOGIN_CANCELLED');
+ assert.equal(f.exchanges,0);const again=await auth.begin();await auth.complete(returned(again));assert.equal(f.token,'FAKE_REFRESH_ONLY');
+});
+test('2026-12-22 오래된 로그인 탭과 취소한 로그인은 받지 않는다',async()=>{
+ let time=Date.now();const f=cloudFixture(),auth=createDesktopCloudSession({...f,now:()=>time}),old=await auth.begin();time+=desktopLoginWaitMs+1;await assert.rejects(auth.complete(returned(old)),/오래돼/);
+ const dropped=await auth.begin();auth.cancel();await assert.rejects(auth.complete(returned(dropped)),/오래돼/);assert.equal(f.exchanges,0);
 });
 test('desktop restart restores one session refresh for concurrent business calls',async()=>{
  const f=cloudFixture();f.seed('FAKE_OLD_REFRESH');const auth=createDesktopCloudSession(f);await Promise.all([auth.request({path:'/api/gaon/buildings'}),auth.request({path:'/api/gaon/home'})]);assert.equal(f.refreshes,1);assert.equal(f.token,'FAKE_REFRESH_ONLY');for(const call of f.calls.filter(c=>/\/(?:buildings|home)$/.test(c.url)))assert.equal(call.options.headers.Authorization,'Bearer FAKE_ACCESS_ONLY');
@@ -68,7 +88,10 @@ test('business denial preserves sign-in, staff admission revocation clears it',a
  const f=cloudFixture();f.seed('FAKE_OLD_REFRESH');const auth=createDesktopCloudSession(f);await auth.status();f.reply(403,{error:'action denied'});assert.equal((await auth.request({path:'/api/gaon/operations'})).status,403);assert.equal(f.token,'FAKE_REFRESH_ONLY');f.reply(403,{code:'STAFF_ACCESS_DENIED'});assert.equal((await auth.request({path:'/api/gaon/operations'})).status,401);assert.equal(f.token,null);
 });
 test('desktop callback rejects other apps, duplicate codes and token fragments',()=>{
- for(const value of ['https://example.test/?code=x',desktopOAuthCallback+'?code=x&code=y',desktopOAuthCallback+'?access_token=x',desktopOAuthCallback+'?code=x#refresh_token=y','studio.keelson.gaon://user@auth/callback?code=x'])assert.throws(()=>desktopCallbackCode(value));assert.throws(()=>desktopCallbackCode(desktopOAuthCallback+'?error=access_denied&error_description=PRIVATE'),e=>!e.message.includes('PRIVATE'));
+ const id='&attempt='+'a'.repeat(43);
+ assert.deepEqual(desktopCallback(desktopOAuthCallback+'?code=x'+id),{code:'x',attempt:'a'.repeat(43)});
+ for(const value of ['https://example.test/?code=x'+id,desktopOAuthCallback+'?code=x&code=y'+id,desktopOAuthCallback+'?access_token=x'+id,desktopOAuthCallback+'?code=x'+id+'#refresh_token=y',desktopOAuthCallback+'?code=x',desktopOAuthCallback+'?code=x&attempt=short',desktopOAuthCallback+'?code=x'+id+id,'studio.keelson.gaon://user@auth/callback?code=x'+id])assert.throws(()=>desktopCallback(value),value);
+ assert.throws(()=>desktopCallback(desktopOAuthCallback+'?error=access_denied&error_description=PRIVATE'),e=>!e.message.includes('PRIVATE'));
 });
 test('credential store writes encrypted bytes only and fails closed without OS protection',async()=>{
  const files=new Map(),fs={readFile:async p=>{if(!files.has(p))throw Object.assign(Error(),{code:'ENOENT'});return files.get(p);},writeFile:async(p,bytes)=>files.set(p,bytes),rename:async(a,b)=>{files.set(b,files.get(a));files.delete(a);},rm:async p=>files.delete(p)};
