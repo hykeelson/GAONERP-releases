@@ -79,7 +79,7 @@ export async function openPhoneLogin({BrowserWindow,session,ipcMain,parent,excha
    ipcMain.handle('gaon-phone:exchange',async(event,idToken)=>{
     if(event.sender!==contents||event.senderFrame!==contents.mainFrame||event.senderFrame.url!==phoneLoginURL)throw Error('허용되지 않은 화면입니다.');
     try{const value=await exchange(idToken);setImmediate(()=>resolve(value));return {ok:true};}
-    catch(error){return {ok:false,message:error.status?error.message:'직원 로그인 서버 연결이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.'};}
+    catch(error){return {ok:false,message:error.status?error.message:'직원 로그인 서버 연결이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',status:error.status||0};}
    });
    const failed=()=>reject(Error('휴대전화 로그인 화면을 열지 못했습니다. 다시 눌러 주세요.'));
    opening=setTimeout(failed,30000);

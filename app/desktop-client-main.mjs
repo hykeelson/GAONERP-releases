@@ -126,7 +126,7 @@ function createWindow(){
  const wc=window.webContents;
  wc.on('did-finish-load',()=>{if(clientURLAction(wc.getURL(),serverOrigin)==='internal'&&signedIn)notifications?.resume();else notifications?.reset();});
  window.on('closed',()=>notifications?.stop());
- const navigate=(event,legacy)=>{const url=event.url||legacy;if(url===setupURL)return;const action=clientURLAction(url,serverOrigin);if(action==='internal'&&signedIn)return;event.preventDefault();routeURL(url,action);};
+ const navigate=(event,legacy)=>{const url=event.url||legacy;if(url===setupURL)return;const action=clientURLAction(url,serverOrigin);if(action==='internal'&&signedIn)return;event.preventDefault();if(action==='internal'){showSetup('등록된 직원 계정으로 로그인해 주세요.').catch(()=>{});return;}/* 로그아웃하거나 로그인이 풀리면 화면이 스스로 새로 연다. 막기만 하면 멈춘 화면이 남아서 첫 로그인 화면으로 보낸다 */routeURL(url,action);};
  wc.on('will-navigate',navigate);wc.on('will-redirect',navigate);wc.on('will-attach-webview',event=>event.preventDefault());
  wc.setWindowOpenHandler(({url})=>{routeURL(url,clientURLAction(url,serverOrigin));return {action:'deny'};});
  wc.on('page-title-updated',event=>{event.preventDefault();window?.setTitle('GAON ERP');});
@@ -237,7 +237,7 @@ async function openERP(){if(!serverOrigin||!signedIn)throw Error('직원 로그�
 function routeURL(url,action=clientURLAction(url,serverOrigin)){if(clientExternalProtocol(url)){shell.openExternal(url).catch(()=>dialog.showMessageBox(window,{type:'info',title:'GAON ERP',message:'이 컴퓨터에 전화·메일을 열 앱이 없습니다.',detail:decodeURIComponent(url.replace(/^[a-z]+:/,''))}));return;}if(action==='login'||action==='drive')beginLogin(action==='drive'?'drive':'login').catch(error=>dialog.showMessageBox({type:'warning',title:'직원 로그인',message:error.message}));else if(action==='external')openExternalLink(url).catch(()=>{});else if(action==='internal'&&signedIn)window?.loadURL(url);}
 async function openExternalLink(url){const target=new URL(url);const answer=await dialog.showMessageBox(window,{type:'question',title:'외부 페이지 열기',message:target.hostname+'에서 페이지를 열까요?',detail:'GAON 프로그램 밖의 기본 브라우저에서 열립니다.\n'+url,buttons:['열기','취소'],defaultId:1,cancelId:1});if(answer.response===0)await shell.openExternal(url);}
 async function openManual(){
- const file=path.join(app.getAppPath(),'app/desktop-client-manual.html');if(!await access(file).then(()=>true,()=>false)){await dialog.showMessageBox(window,{title:'빠른 사용 안내',message:'1. 기본 GAON 서버 주소를 확인합니다.\n2. 직원 로그인을 누르고 기본 브라우저에서 로그인합니다.\n3. 로그인 완료 후 앱으로 돌아오면 ERP가 열립니다.',detail:'서버 주소 변경이 필요하면 도움말 메뉴에서 연결 설정을 여세요.'});return;}
+ const file=path.join(app.getAppPath(),'app/desktop-client-manual.html');if(!await access(file).then(()=>true,()=>false)){await dialog.showMessageBox(window,{title:'빠른 사용 안내',message:'1. 첫 화면에서 Google 직원 계정이나 휴대전화 번호로 로그인합니다.\n2. 로그인이 끝나면 업무 화면이 열립니다.',detail:'따로 입력할 주소나 설정은 없습니다.'});return;}
  if(manualWindow&&!manualWindow.isDestroyed()){manualWindow.focus();return;}manualWindow=new BrowserWindow({title:'GAON ERP 빠른 사용 안내',width:820,height:720,parent:window,webPreferences:clientWebPreferences});await manualWindow.loadFile(file);
 }
 async function checkDesktopUpdate(item){

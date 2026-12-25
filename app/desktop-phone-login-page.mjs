@@ -5,7 +5,7 @@ retry.addEventListener('click',()=>location.reload());
 const login=mountFirebasePhoneLogin(root,{
  async exchange(idToken){
   const result=await window.gaonPhoneLogin.exchange(idToken);
-  if(!result?.ok)throw Error(result?.message||'휴대전화 로그인을 완료하지 못했습니다. 다시 시도해 주세요.');
+  if(!result?.ok)throw Object.assign(Error(result?.message||'휴대전화 로그인을 완료하지 못했습니다. 다시 시도해 주세요.'),{status:result?.status});
   return result;
  },
  onSession(){}

@@ -13,9 +13,12 @@ export function updaterEnabled({isPackaged,platform,env={}}){
 
 function loadUpdater(){return createRequire(import.meta.url)('electron-updater').autoUpdater;}
 
-export function startDesktopUpdater({app,dialog,getWindow,platform=process.platform,env=process.env,updater,timers=globalThis,log=console}={}){
- if(!updaterEnabled({isPackaged:app?.isPackaged,platform,env}))return {enabled:false,stop(){},check:async()=>null};
- const autoUpdater=updater||loadUpdater();
+export function startDesktopUpdater({app,dialog,getWindow,platform=process.platform,env=process.env,updater,load=loadUpdater,timers=globalThis,log=console}={}){
+ const off={enabled:false,stop(){},check:async()=>null};
+ if(!updaterEnabled({isPackaged:app?.isPackaged,platform,env}))return off;
+ // 2026-12-25: 설치 없이 쓰는 묶음(desktop-win-build.mjs)에는 업데이트 모듈이 없다. 그때도 앱은 열리고 업데이트만 끈다.
+ let autoUpdater=updater;
+ if(!autoUpdater)try{autoUpdater=load();}catch(error){if(error?.code!=='MODULE_NOT_FOUND')throw error;log.warn?.('GAON 자동 업데이트를 쓸 수 없는 묶음입니다.');return off;}
  autoUpdater.autoDownload=true;
  autoUpdater.autoInstallOnAppQuit=true;
  autoUpdater.allowPrerelease=false;

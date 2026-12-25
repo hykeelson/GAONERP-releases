@@ -126,10 +126,12 @@ export function createDesktopNotifications({fetcher,getOrigin,isInternal,createN
   }catch(error){if(epoch===generation){connected=false;failures++;if(error.status===400){cursor='';if(attemptedResume)checkpoint=null;else if(checkpoint)more=true;}message='알림 연결을 다시 확인하고 있어요. 잠시 후 재시도합니다.';}return status();}
   finally{if(working===operation){working=null;if(epoch===generation)schedule(more);}}})();working=operation;return operation;
  }
+ // 2026-12-25 전수검사 305: 컴퓨터가 잠들었다 깨면 표시(10분짜리)가 지나 한 번 거절된다. 남겨 둔 기준점으로 바로 이어서 묻는다.
+ const reconnect=async()=>{await refresh();if(!connected&&!cursor&&checkpoint)await refresh();};
  async function test(){
   if(!active)throw Error('앱 알림 연결을 먼저 확인해 주세요.');
   if(testState.state==='waiting')throw Error('테스트 알림의 표시를 확인하고 있어요.');
-  await refresh();
+  await reconnect();
   if(!scope||!connected)throw Error('직원 로그인과 서버 연결을 먼저 확인해 주세요.');
   if(!enabled||!supported())throw Error('이 기기의 업무 알림을 먼저 켜 주세요.');
   const expectedScope=scope,epoch=generation;
@@ -144,7 +146,7 @@ export function createDesktopNotifications({fetcher,getOrigin,isInternal,createN
     show:()=>{if(valid()){stopTimer();setState('shown');}},
     failed:()=>{if(valid()){stopTimer();setState('failed');message='운영체제의 GAON ERP 알림 허용을 확인해 주세요.';}},
     close:()=>{if(testNotice===current)testNotice=null;},
-    click:async()=>{if(!valid())return;await refresh();if(!valid())return;if(!connected){setState('unconfirmed');return;}try{await onTestOpen();if(valid())setState('clicked');}catch{setState('unconfirmed');}if(testNotice===current){testNotice=null;try{current.close();}catch{}}}
+    click:async()=>{if(!valid())return;await reconnect();if(!valid())return;if(!connected){setState('unconfirmed');return;}try{await onTestOpen();if(valid())setState('clicked');}catch{setState('unconfirmed');}if(testNotice===current){testNotice=null;try{current.close();}catch{}}}
    });
    testNotice=current;current.show();
    if(testState.state==='waiting'){testTimer=setTimer(()=>{testTimer=null;setState('unconfirmed');},10000);testTimer?.unref?.();}
