@@ -3,11 +3,12 @@ import {cardCollectionTrace,openHomeTax} from './desktop-hometax.mjs';
 import {desktopCloudOrigin,createDesktopCredentialStore,createDesktopCloudSession,desktopCloudReply} from './desktop-cloud-session.mjs';
 import {app,BrowserWindow,Menu,Tray,dialog,ipcMain,shell,session,Notification,safeStorage} from 'electron';
 import {readFile,access,writeFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {desktopAppUserModelId,createDesktopNotifications,openDesktopNotificationSystemSettings,prepareWindowsNotificationShortcut,createNativeNotifier,createNotificationPreferenceStore,installDesktopNotificationIPC} from './desktop-notifications.mjs';
 import {openPhoneLogin} from './desktop-phone-login.mjs';
-import {startDesktopUpdater} from './desktop-updater.mjs';
+import {startDesktopUpdater,registerStartup} from './desktop-updater.mjs';
 import {workspaceBrowserURL,clientWebPreferences,clientURLAction,trustedClientStatus,trustedClientDownload,cloudRendererNetworkAllowed,clientDeviceReviewURL,clientPermissionAllowed,clientExternalProtocol} from './desktop-client-policy.mjs';
 
 app.setName('GAON ERP');
@@ -46,7 +47,13 @@ async function setupTray(){
  tray=new Tray(icon);tray.setToolTip('GAON ERP · 알림 받는 중');
  tray.setContextMenu(Menu.buildFromTemplate([{label:'GAON ERP 열기',click:()=>focus()},{type:'separator'},{label:'종료',click:()=>{quitting=true;app.quit();}}]));
  tray.on('click',()=>focus());
- if(app.isPackaged){const marker=path.join(app.getPath('userData'),'login-item-set');try{await access(marker);}catch{app.setLoginItemSettings({openAtLogin:true});await writeFile(marker,new Date().toISOString()).catch(()=>{});}}
+ if(app.isPackaged){
+  const marker=path.join(app.getPath('userData'),'login-item-set'),reg=path.join(process.env.SystemRoot||'C:\\Windows','System32','reg.exe');
+  await registerStartup({app,name:desktopAppUserModelId,execPath:process.execPath,
+   installed:process.platform==='win32'&&await access(path.join(path.dirname(process.execPath),'Uninstall GAON ERP.exe')).then(()=>true,()=>false),
+   read:()=>readFile(marker,'utf8').catch(()=>null),write:value=>writeFile(marker,value).catch(()=>{}),
+   query:(key,value)=>new Promise(resolve=>execFile(reg,['query',key,'/v',value],{windowsHide:true,encoding:'latin1',timeout:5000},(error,out)=>resolve(!error?out:error.code===1?'':null)))});
+ }
 }
 function trayHint(){if(trayHinted||!tray||process.platform!=='win32')return;trayHinted=true;try{tray.displayBalloon({title:'GAON ERP는 계속 켜져 있어요',content:'알림을 받으려고 오른쪽 아래 알림 영역에 남아 있어요. 끄려면 아이콘을 오른쪽 클릭해 「종료」를 누르세요.'});}catch{}}
 function focus(){if(!window||window.isDestroyed())return;if(window.isMinimized())window.restore();window.show();window.focus();window.flashFrame(false);}
@@ -59,7 +66,7 @@ async function start(){
  if(app.isPackaged&&process.platform==='win32')app.setAsDefaultProtocolClient('studio.keelson.gaon');
  if(process.platform==='win32')startTaxDaily();
  configureSession();configureNotifications();configureIPC();
- updater=startDesktopUpdater({app,dialog,getWindow:()=>window});
+ updater=startDesktopUpdater({app,dialog,getWindow:()=>window,openURL:url=>shell.openExternal(url),notify:(title,body)=>{if(Notification.isSupported())new Notification({title,body}).show();}});
  setMenu();createWindow();
  if(!app.isPackaged&&process.env.GAON_DESKTOP_SMOKE==='1')return showSetup('검수용 첫 실행');
  try{await verifyServer();signedIn=await verifySession();if(signedIn)return openERP();return showSetup(restoreProblem||'등록된 직원 계정으로 로그인해 주세요.');}

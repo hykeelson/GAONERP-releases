@@ -6,8 +6,12 @@ on:
         description: Successful Windows release build run ID
         required: true
         type: string
+      verify_silent:
+        description: Before publishing. The new installer updates the published version without a window and reopens it
+        type: boolean
+        default: false
       verify_upgrade:
-        description: Verify the live upgrade from 0.3.18 to the published release
+        description: After publishing. The live upgrade from 0.3.18 to the published release
         type: boolean
         default: false
 permissions:
@@ -77,6 +81,44 @@ jobs:
           path: windows-installer-verification.json
           retention-days: 7
           if-no-files-found: error
+
+      - name: Update silently from the published version, the way the app does
+        if: inputs.verify_silent
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = ((Get-Content latest.yml | Select-String '^version: (.+)$').Matches[0].Groups[1].Value).Trim()
+          $old = Join-Path $env:RUNNER_TEMP 'GAON-published.exe'
+          Invoke-WebRequest -Uri 'https://github.com/hykeelson/GAONERP-releases/releases/latest/download/GAON-ERP-Setup-x64.exe' -OutFile $old
+          $p = Start-Process $old -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Baseline install failed' }
+          $installed = @(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Filter 'GAON ERP.exe' -Recurse)
+          if ($installed.Count -ne 1) { throw 'Default GAON install location not found' }
+          $exe = $installed[0].FullName
+          if (-not (Test-Path -LiteralPath (Join-Path $installed[0].DirectoryName 'Uninstall GAON ERP.exe'))) { throw 'Uninstaller name differs from the one the app looks for' }
+          $before = "$((Get-Item $exe).VersionInfo.ProductVersion)".Trim()
+          if ($before -in $expected,($expected+'.0')) { throw 'Published version is already the new one' }
+          $client = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 8
+          # An unpacked copy in another folder used to own auto start. The new version has to take it over.
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Set-ItemProperty $runKey -Name 'studio.keelson.gaon.erp' -Value ('"' + (Join-Path $env:RUNNER_TEMP 'Old copy\GAON ERP.exe') + '"')
+          Set-Content (Join-Path $env:APPDATA 'GAON ERP/login-item-set') '2026-10-28T01:00:00.000Z' -NoNewline
+          # electron-updater quitAndInstall(true,true) starts the installer with these arguments and quits the app.
+          Start-Process (Resolve-Path 'GAON-ERP-Setup-x64.exe').Path -ArgumentList '--updated','/S','--force-run'
+          $new = @(); $windows = @()
+          for ($i = 0; $i -lt 60 -and !$new.Count; $i++) {
+            Start-Sleep -Seconds 2
+            $windows += @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'GAON-ERP-Setup*' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.MainWindowTitle })
+            if (!(Test-Path $exe) -or "$((Get-Item $exe).VersionInfo.ProductVersion)".Trim() -notin $expected,($expected+'.0')) { continue }
+            $new = @(Get-Process -Name 'GAON ERP' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $client.Id -and $_.MainWindowHandle -ne 0 -and $_.Path -eq $exe })
+          }
+          if (!$new.Count) { throw 'New version did not reopen by itself' }
+          if ($windows.Count) { throw "Installer showed a window: $($windows -join ' / ')" }
+          Start-Sleep -Seconds 5
+          $run = (Get-ItemProperty $runKey).PSObject.Properties | Where-Object { $_.Name -eq 'studio.keelson.gaon.erp' }
+          if (!$run -or $run.Value -notlike "*$exe*") { throw "Auto start does not point at the installed app: $($run.Value)" }
+          Write-Host "Silent update $before -> $expected, reopened by itself, no installer window, auto start: installed app"
 
       - name: Verify published update from installed 0.3.18
         if: inputs.verify_upgrade
