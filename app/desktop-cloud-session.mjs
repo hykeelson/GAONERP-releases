@@ -44,8 +44,8 @@ export function createDesktopCloudSession({store,fetcher=fetch,now=Date.now,onUn
  const validSession=value=>typeof value?.accessToken==='string'&&!!value.accessToken&&typeof value.refreshToken==='string'&&!!value.refreshToken&&Number.isFinite(value.expiresAt)&&value.expiresAt>now();
  async function forget(){generation++;current=null;await store.remove();onUnauthorized();}
  async function clear(){attempts.clear();await forget();}
- async function authPost(action,body){const response=await raw('/api/gaon/auth/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok){if(response.status===401||response.status===403){await clear();fail('등록된 직원 계정으로 다시 로그인해 주세요.',401,'AUTH_REQUIRED');}fail('로그인 서버 연결이 지연되고 있습니다. 다시 시도해 주세요.');}let value;try{value=await response.json();}catch{fail('로그인 서버 응답을 확인하지 못했습니다.');}if(!validSession(value))fail('로그인 서버 응답을 확인하지 못했습니다.');return value;}
- async function identity(session){const response=await raw('/api/gaon/auth/status',{headers:{Authorization:'Bearer '+session.accessToken}});if(response.status===401||response.status===403){await clear();fail('직원 등록과 접근 권한을 확인해 주세요.',401,'AUTH_REQUIRED');}if(!response.ok)fail('직원 권한 확인이 지연되고 있습니다.');const status=await response.json();if(status?.signedIn!==true||!status.actor?.id||!['admin','lead','staff'].includes(status.role))fail('직원 권한을 확인하지 못했습니다.',403,'AUTH_REQUIRED');return status;}
+ async function authPost(action,body){const response=await raw('/api/gaon/auth/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok){if(response.status===401||response.status===403){if(action==='refresh')await clear();fail('등록된 직원 계정으로 다시 로그인해 주세요.',401,'AUTH_REQUIRED');}fail('로그인 서버 연결이 지연되고 있습니다. 다시 시도해 주세요.');}let value;try{value=await response.json();}catch{fail('로그인 서버 응답을 확인하지 못했습니다.');}if(!validSession(value))fail('로그인 서버 응답을 확인하지 못했습니다.');return value;}
+ async function identity(session,saved=false){const response=await raw('/api/gaon/auth/status',{headers:{Authorization:'Bearer '+session.accessToken}});if(response.status===401||response.status===403){if(saved)await clear();fail('직원 등록과 접근 권한을 확인해 주세요.',401,'AUTH_REQUIRED');}if(!response.ok)fail('직원 권한 확인이 지연되고 있습니다.');const status=await response.json();if(status?.signedIn!==true||!status.actor?.id||!['admin','lead','staff'].includes(status.role))fail('직원 권한을 확인하지 못했습니다.',403,'AUTH_REQUIRED');return status;}
  async function ensure(){
   if(current?.expiresAt>now()+30000)return current;
   if(!refreshing){const epoch=generation;refreshing=(async()=>{const token=current?.refreshToken||await store.read();if(!token)return null;const session=await authPost('refresh',{refreshToken:token});if(epoch!==generation)fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');await store.write(session.refreshToken);if(epoch!==generation){await store.remove();fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');}current=session;return current;})().finally(()=>{refreshing=null;});}return refreshing;
@@ -64,9 +64,10 @@ export function createDesktopCloudSession({store,fetcher=fetch,now=Date.now,onUn
  return Object.freeze({
   request,
   async health(){const response=await raw('/api/gaon/auth/status');if(!response.ok)fail('GAON 서버 연결을 확인하지 못했습니다.');const status=await response.json();if(status.signedIn!==false||status.googleEnabled!==true)fail('GAON 서버 응답을 확인하지 못했습니다.');return true;},
-  async status(){const session=await ensure();return session?identity(session):{signedIn:false,googleEnabled:true};},
+  async status(){const session=await ensure();return session?identity(session,true):{signedIn:false,googleEnabled:true};},
+  // 2026-12-28 저장된 로그인은 새 로그인을 마쳤을 때만 바꾼다. 여기서 먼저 지워서, 휴대전화로 로그인한 직원이 구글 단추를 누르기만 해도 다음에 켤 때 문자 인증을 다시 했다.
   async begin(){
-   await forget();
+   await refreshing?.catch(()=>{});generation++;current=null;onUnauthorized();
    for(const [key,item] of attempts)if(now()-item.createdAt>desktopLoginWaitMs)attempts.delete(key);
    while(attempts.size>=5)attempts.delete(attempts.keys().next().value);
    const verifier=random(),attempt=random().slice(0,43);
@@ -79,7 +80,7 @@ export function createDesktopCloudSession({store,fetcher=fetch,now=Date.now,onUn
   async complete(rawURL){
    const {code,attempt}=desktopCallback(rawURL),flow=attempts.get(attempt);attempts.delete(attempt);
    if(!flow||now()-flow.createdAt>desktopLoginWaitMs)fail('로그인한 지 오래돼 연결이 끊겼어요. 버튼을 다시 눌러 주세요.',401,'AUTH_REQUIRED');
-   const epoch=generation,session=await authPost('exchange',{code,verifier:flow.verifier});const status=await identity(session);
+   const epoch=++generation;current=null;const session=await authPost('exchange',{code,verifier:flow.verifier});const status=await identity(session);
    if(epoch!==generation)fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');await store.write(session.refreshToken);
    if(epoch!==generation){await store.remove();fail('로그인 계정이 변경됐습니다.',401,'AUTH_REQUIRED');}
    attempts.clear();current=session;return status;

@@ -62,7 +62,7 @@ async function start(){
  updater=startDesktopUpdater({app,dialog,getWindow:()=>window});
  setMenu();createWindow();
  if(!app.isPackaged&&process.env.GAON_DESKTOP_SMOKE==='1')return showSetup('검수용 첫 실행');
- try{await verifyServer();signedIn=await verifySession();if(signedIn)return openERP();return showSetup('등록된 직원 계정으로 로그인해 주세요.');}
+ try{await verifyServer();signedIn=await verifySession();if(signedIn)return openERP();return showSetup(restoreProblem||'등록된 직원 계정으로 로그인해 주세요.');}
  catch(error){return showSetup(error.message);}
 }
 async function taxAccess(){
@@ -185,7 +185,9 @@ function configureNotifications(){
 }
 async function verifyServer(){await cloud.health();connected=true;return true;}
 async function updateConnection(action){if(loginBusy||connectionBusy)throw Error('연결 설정을 처리 중입니다. 잠시 후 다시 시도해 주세요.');connectionBusy=true;try{return await action();}finally{connectionBusy=false;}}
-async function sessionVerified(){try{return trustedClientStatus(await cloud.status());}catch(error){if(error.status===401||error.status===403)return false;throw error;}}
+// 저장된 로그인을 쓰지 못한 까닭은 첫 화면에 적는다. 말없이 로그인 화면만 떠서 왜 풀렸는지 아무도 몰랐다.
+let restoreProblem='';
+async function sessionVerified(){restoreProblem='';try{return trustedClientStatus(await cloud.status());}catch(error){if(error.status===401||error.status===403){restoreProblem=error.message;return false;}throw error;}}
 async function verifySession(){signedIn=await sessionVerified(serverOrigin);if(!signedIn)notifications?.reset();return signedIn;}
 async function beginLogin(purpose='login'){
  if(loginBusy||connectionBusy)throw Error('로그인을 처리하고 있어요. 잠시 뒤 다시 눌러 주세요.');
@@ -228,9 +230,9 @@ async function showSetup(message='',problem=false){
  statusMessage=message;statusProblem=problem;await window.loadFile(setupFile);focus();
  if(!app.isPackaged&&process.env.GAON_DESKTOP_SMOKE==='1'){
   const state=await window.webContents.executeJavaScript('window.gaonDesktop.state()'),bridge=await window.webContents.executeJavaScript("(async()=>({version:window.gaonDesktopCloud?.version,denied:await window.gaonDesktopCloud.request({path:'/api/gaon/home'}).then(()=>false,()=>true)}))()"),preferences=window.webContents.getLastWebPreferences();
-  let protectedStorage=null;if(process.platform==='win32'){const fixtureStore=createDesktopCredentialStore({file:path.join(app.getPath('userData'),'smoke-protected.bin'),safeStorage});const marker='GAON_TEST_ONLY_NOT_A_REAL_CREDENTIAL';await fixtureStore.write(marker);const raw=await readFile(path.join(app.getPath('userData'),'smoke-protected.bin'));protectedStorage={roundTrip:await fixtureStore.read()===marker,encrypted:!raw.includes(Buffer.from(marker))};await fixtureStore.remove();if(!protectedStorage.roundTrip||!protectedStorage.encrypted)throw Error('Windows protected storage check failed');}
+  let protectedStorage=null;if(process.platform==='win32'){const fixtureStore=createDesktopCredentialStore({file:path.join(app.getPath('userData'),'smoke-protected.bin'),safeStorage});const marker='GAON_TEST_ONLY_NOT_A_REAL_CREDENTIAL',restored=await fixtureStore.read().then(value=>value===null?null:value===marker,()=>false);await fixtureStore.write(marker);const raw=await readFile(path.join(app.getPath('userData'),'smoke-protected.bin'));protectedStorage={roundTrip:await fixtureStore.read()===marker,encrypted:!raw.includes(Buffer.from(marker)),restored};if(!protectedStorage.roundTrip||!protectedStorage.encrypted)throw Error('Windows protected storage check failed');}
   console.log('__GAON_DESKTOP_SMOKE__'+JSON.stringify({state,bridge,protectedStorage,security:{nodeIntegration:preferences.nodeIntegration,contextIsolation:preferences.contextIsolation,sandbox:preferences.sandbox,webSecurity:preferences.webSecurity}}));
-  setImmediate(()=>app.quit());
+  if(process.env.GAON_DESKTOP_SMOKE_STAY!=='1')setImmediate(()=>app.quit());
  }
 }
 async function openERP(){if(!serverOrigin||!signedIn)throw Error('직원 로그인이 필요합니다.');await window.loadURL(serverOrigin+(serverOrigin===desktopCloudOrigin?cloudReturn:'/erp/home.html#today'));focus();}

@@ -189,3 +189,27 @@ test('휴대전화 로그인 거절·지연·미등록 직원은 열쇠를 남�
  assert.equal(f.token,null);
  const g=phoneFixture();g.rejectStaff();await assert.rejects(createDesktopCloudSession(g).completePhone(FAKE_ID),/직원/);assert.equal(g.token,null);
 });
+// 2026-12-28 휴대전화로 로그인한 뒤 구글 단추를 누르기만 해도 저장된 로그인이 지워져, 다음에 켤 때 문자 인증을 처음부터 다시 했다.
+test('구글 단추를 누르기만 하고 그만두면 저장된 로그인은 남아 다음에 켤 때 저절로 들어간다',async()=>{
+ const f=phoneFixture(),auth=createDesktopCloudSession(f);await auth.completePhone(FAKE_ID);
+ await auth.begin();await auth.begin();assert.equal(f.token,'FAKE_REFRESH_ONLY');
+ const next=createDesktopCloudSession(f);assert.equal((await next.status()).signedIn,true);assert.equal(f.refreshes,1);
+});
+test('다른 계정으로 로그인하다 거절돼도 저장된 로그인은 남는다',async()=>{
+ const f=phoneFixture();f.seed('FAKE_OLD_REFRESH');const auth=createDesktopCloudSession(f);
+ const raw=await auth.begin();f.rejectStaff();await assert.rejects(auth.complete(returned(raw)),/직원/);assert.equal(f.token,'FAKE_OLD_REFRESH');
+ await assert.rejects(auth.completePhone(FAKE_ID),/직원/);assert.equal(f.token,'FAKE_OLD_REFRESH');
+ const inner=f.fetcher,denied=createDesktopCloudSession({...f,store:f.store,fetcher:(url,options)=>url.endsWith('/auth/exchange')?Response.json({error:'no'},{status:403}):inner(url,options)}),again=await denied.begin();
+ await assert.rejects(denied.complete(returned(again)),/직원/);assert.equal(f.token,'FAKE_OLD_REFRESH');
+});
+test('저장된 로그인을 서버가 거절하거나 로그아웃하면 지운다',async()=>{
+ const f=cloudFixture();f.seed('FAKE_OLD_REFRESH');const inner=f.fetcher,auth=createDesktopCloudSession({...f,store:f.store,fetcher:(url,options)=>url.endsWith('/auth/refresh')?Response.json({error:'no'},{status:401}):inner(url,options)});
+ await assert.rejects(auth.status(),error=>error.status===401);assert.equal(f.token,null);
+ const g=cloudFixture();g.seed('FAKE_OLD_REFRESH');const out=createDesktopCloudSession(g);assert.equal((await out.request({path:'/api/gaon/auth/logout',method:'POST'})).status,200);assert.equal(g.token,null);
+});
+test('구글 단추를 누르는 사이 돌던 연장이 끝나도 새 로그인을 덮거나 지우지 않는다',async()=>{
+ const f=cloudFixture();f.seed('FAKE_OLD_REFRESH');const inner=f.fetcher;let open;const gate=new Promise(resolve=>{open=resolve;});
+ const auth=createDesktopCloudSession({...f,store:f.store,fetcher:async(url,options)=>{if(url.endsWith('/auth/refresh')){await gate;return Response.json({accessToken:'FAKE_OLD_ACCESS',refreshToken:'FAKE_ROTATED_REFRESH',expiresAt:Date.now()+3600000});}return inner(url,options);}});
+ const waiting=auth.status().catch(()=>null),begun=auth.begin();open();const raw=await begun;await waiting;assert.equal(f.token,'FAKE_ROTATED_REFRESH');
+ await auth.complete(returned(raw));assert.equal(f.token,'FAKE_REFRESH_ONLY');
+});
